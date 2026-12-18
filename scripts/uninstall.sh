@@ -1,36 +1,22 @@
 #!/bin/bash
-######################################################################################
-#
-#   Postgresql integration for DirectAdmin $ 0.2
-#   ==============================================================================
-#          Last modified: Mon Feb 10 12:44:48 +07 2020
-#   ==============================================================================
-#         Written by Alex Grebenschikov, Poralix, www.poralix.com
-#         Copyright 2022 by Alex Grebenschikov, Poralix, www.poralix.com
-#   ==============================================================================
-#         Distributed under Apache License Version 2.0, January 2004
-#                                          http://www.apache.org/licenses/
-#
-######################################################################################
+# Verwijdert alles wat de plugin in DirectAdmin, CustomBuild en systemd heeft
+# gezet. PostgreSQL zelf en de databases van klanten blijven staan en draaien.
+set -uo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+home=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd) || exit 1
+[ "$(id -u)" -eq 0 ] || { echo "FOUT: verwijderen moet als root"; exit 1; }
 
-PLUGIN_DIR="/usr/local/directadmin/plugins/postgresql";
-CPIF="/usr/local/directadmin/data/admin/custom_package_items.conf";
+if systemctl list-units --no-legend --state=activating 'dapg-task@*.service' | grep -q .; then
+	echo "FOUT: er loopt nog een taak; wacht tot die klaar is"; exit 1
+fi
+systemctl disable -q --now dapg-worker.path dapg-maintenance.timer 2>/dev/null
+rm -f /etc/systemd/system/dapg-worker.path /etc/systemd/system/dapg-worker.service \
+	/etc/systemd/system/dapg-task@.service /etc/systemd/system/dapg-maintenance.service /etc/systemd/system/dapg-maintenance.timer
+systemctl daemon-reload
+"$home/bin/dapg" cb-hooks remove
+"$home/bin/dapg" package-item remove
+[ "$(readlink /usr/local/bin/dapg 2>/dev/null)" = "$home/bin/dapg" ] && rm -f /usr/local/bin/dapg
 
-if [ -f "${CPIF}" ];
-then
-    c=$(grep -m1 -c "^postgresql=" "${CPIF}");
-    if [ "${c}" -gt "0" ];
-    then
-        cat "${CPIF}" | grep -v "^postgresql=" > "${CPIF}.new";
-        cat "${CPIF}.new" > "${CPIF}";
-    fi;
-fi;
-
-PL_CONF="${PLUGIN_DIR}/plugin.conf";
-if [ -f "${PL_CONF}" ]; then
-    perl -pi -e "s#active=.*#active=no#" "${PL_CONF}";
-    perl -pi -e "s#installed=.*#installed=no#" "${PL_CONF}";
-fi;
-
-echo "Plugin has been removed!";
-exit 0;
+echo "De plugin is verwijderd. PostgreSQL en alle databases staan er nog en blijven draaien."
+echo "Opnieuw installeren van de plugin pakt ze gewoon weer op."
+exit 0

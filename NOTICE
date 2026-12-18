@@ -1,0 +1,12 @@
+PostgreSQL voor DirectAdmin (dapg)
+Copyright 2026 Grantly
+
+Dit product valt onder de Apache License, versie 2.0. Zie LICENSE.
+
+Deze repository is begonnen als kopie van de DirectAdmin-plugin "postgresql" van
+Poralix, uitgebreid door OpenIaaS en Pavel Shvabauer, eveneens onder de Apache
+License 2.0. Versie 2.0.0 is opnieuw geschreven; de eerdere code en haar auteurs
+staan in de git-geschiedenis.
+
+De map keys/ bevat de openbare ondertekensleutels van de pakketbronnen van de
+PostgreSQL Global Development Group (postgresql.org).

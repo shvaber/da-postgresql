@@ -1,0 +1,7 @@
+[Unit]
+Description=dapg: dagelijks onderhoud
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/directadmin/plugins/dapg/bin/dapg maintain
+Nice=10

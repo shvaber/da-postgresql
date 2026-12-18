@@ -1,0 +1,10 @@
+[Unit]
+Description=dapg: dagelijks onderhoud
+
+[Timer]
+OnCalendar=*-*-* 04:35
+RandomizedDelaySec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

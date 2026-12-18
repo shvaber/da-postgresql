@@ -1,0 +1,115 @@
+#!/bin/bash
+# dapg - PostgreSQL voor DirectAdmin. Zie "dapg help".
+set -uo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+self=$(readlink -f "${BASH_SOURCE[0]}")
+DAPG_HOME=${self%/bin/*}
+for part in common server db transfer jobs; do
+	# shellcheck source=/dev/null
+	. "$DAPG_HOME/lib/$part.sh" || exit 1
+done
+
+usage() {
+	cat <<-'HELP'
+	dapg - PostgreSQL voor DirectAdmin
+
+	Server (root):
+	  dapg status                    toestand, versies en poort
+	  dapg install                   PostgreSQL, pgvector en PHP-koppeling installeren
+	  dapg update                    kleine updates van PostgreSQL en pgvector
+	  dapg set PG_MAJOR <versie>     hoofdversie kiezen (16, 17, 18 of 19)
+	  dapg upgrade                   overzetten naar de gekozen hoofdversie
+	  dapg upgrade-cleanup           data van de vorige hoofdversie verwijderen
+	  dapg php-extensions            pgsql en pdo_pgsql bouwen via CustomBuild
+	  dapg set <instelling> <waarde> andere instelling wijzigen
+	  dapg apply                     instellingen toepassen (herstart PostgreSQL)
+
+	Dezelfde acties via CustomBuild:
+	  da build postgresql | pgvector | postgresql_upgrade
+
+	Accounts:
+	  dapg accounts-sync
+	  dapg account-info <account>
+	  dapg db-create|db-drop <account> <database>
+	  dapg user-create|user-password <account> <gebruiker>   (wachtwoord via stdin)
+	  dapg user-drop <account> <gebruiker>
+	  dapg grant|revoke <account> <gebruiker> <database>
+	  dapg ext-list <account> <database>
+	  dapg ext-enable <account> <database> <extensie>
+	  dapg account-restore <account> <back-upbestand>   alleen PostgreSQL terugzetten (root)
+	  dapg account-release <account> oude databases toewijzen aan een nieuw account (root)
+	  dapg account-purge <account>   databases van een verdwenen account verwijderen (root)
+	  dapg vector-enable <database>  pgvector terugzetten (root)
+	HELP
+}
+
+need_args() { [ "$1" -ge "$2" ] || { usage >&2; exit 64; }; }
+
+cmd=${1:-help}; [ $# -gt 0 ] && shift
+
+# Opdrachten voor één account: mogen als root en als de gebruiker van de klantpagina.
+case $cmd in
+	account-info|db-create|db-drop|user-create|user-password|user-drop|grant|revoke|ext-list|ext-enable|job-submit|jobs|files)
+		[ "$(id -u)" -eq 0 ] || [ "$(id -un)" = "$DAPG_USER" ] || die "geen toegang"
+		need_args $# 1; need_installed; need_account "$1"
+		case $cmd in
+			account-info)  account_info "$1";;
+			jobs)          jobs_list "$1";;
+			files)         files_json "$1";;
+			db-create)     need_args $# 2; db_create "$1" "$2";;
+			db-drop)       need_args $# 2; db_drop "$1" "$2";;
+			user-create)   need_args $# 2; user_create "$1" "$2";;
+			user-password) need_args $# 2; user_password "$1" "$2";;
+			user-drop)     need_args $# 2; user_drop "$1" "$2";;
+			grant)         need_args $# 3; user_grant "$1" "$2" "$3";;
+			revoke)        need_args $# 3; user_revoke "$1" "$2" "$3";;
+			ext-list)      need_args $# 2; ext_list "$1" "$2";;
+			ext-enable)    need_args $# 3; ext_enable "$1" "$2" "$3";;
+			job-submit)    need_args $# 2; job_submit "$@";;
+		esac
+		exit;;
+esac
+
+case $cmd in
+	help|-h|--help) usage; exit 0;;
+	version) say "$DAPG_VERSION"; exit 0;;
+esac
+
+need_root
+case $cmd in
+	status)          if [ "${1:-}" = --json ]; then status_json; else status_text; fi;;
+	# Bij een bestaande installatie telt wat er draait, niet wat er gekozen is.
+	preflight)       detect_os; preflight "$(state MAJOR "$(conf PG_MAJOR)")";;
+	install)         server_install;;
+	update)          server_update;;
+	pgvector)        vector_update;;
+	upgrade)         server_upgrade;;
+	upgrade-cleanup) upgrade_cleanup;;
+	php-extensions)  php_extensions;;
+	apply)           server_apply;;
+	set)             need_args $# 2; detect_os; conf_set "$1" "$2"; say "$1=$(conf "$1")"
+		case $1 in CONNECTIONS_*) if is_installed; then connections_sync || die "toepassen op bestaande gebruikers mislukt"; fi;; esac;;
+	accounts-sync)   accounts_sync;;
+	accounts)        need_installed; accounts_overview;;
+	account-release) need_args $# 1; need_installed; need_account "$1"; account_release "$1";;
+	account-purge)   need_args $# 1; need_installed; need_account "$1"; account_purge "$1";;
+	account-restore) need_args $# 2; need_installed; need_account "$1"; [ -f "$2" ] || die "bestand $2 niet gevonden"
+		account_restore "$1" "$2" || die "terugzetten is niet volledig gelukt; zie /var/log/dapg/dapg.log"; say "Klaar.";;
+	job-run)         need_args $# 5; need_installed; need_account "$2"
+		case $1 in export) db_export "$2" "$3";; import) db_import "$2" "$3" "$4" "$5";; *) die "onbekende taak";; esac;;
+	vector-enable)   need_args $# 1; need_installed; vector_enable "$1";;
+	task-start)      need_args $# 1; task_start "$1";;
+	task)            need_args $# 1; task_run "$1";;
+	alerts-clear)    rm -f /var/lib/dapg/alerts;;
+	worker)          worker;;
+	maintain)        maintain;;
+	cb-hook)         need_args $# 2; cb_hook "$1" "$2";;
+	cb-hooks)        case ${1:-} in install) cb_hooks_install;; remove) cb_hooks_remove;; esac;;
+	package-item)    case ${1:-} in add) package_item_add;; remove) package_item_remove;; esac;;
+	disk-usage)      n=$(is_account "${1:-}" && is_installed && account_size "$1" 2>/dev/null); say "other_quota=${n:-0}";;
+	hook)            need_args $# 1
+		(da_hook "$1") > /dev/null 2> >(while IFS= read -r l; do log "hook $1: $l"; done)
+		exit 0;;
+	*) usage >&2; exit 64;;
+esac

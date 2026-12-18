@@ -1,0 +1,8 @@
+[Unit]
+Description=dapg: wacht op import- en exporttaken
+
+[Path]
+DirectoryNotEmpty=/var/spool/dapg/queue
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,8 @@
+[Unit]
+Description=dapg: beheertaak %i
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/directadmin/plugins/dapg/bin/dapg task %i
+TimeoutStartSec=infinity

@@ -1,0 +1,11 @@
+[Unit]
+Description=dapg: import- en exporttaken verwerken
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/directadmin/plugins/dapg/bin/dapg worker
+TimeoutStartSec=infinity
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
