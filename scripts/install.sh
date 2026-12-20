@@ -1,7 +1,6 @@
 #!/bin/bash
-# Wordt door DirectAdmin uitgevoerd na het uploaden van de plugin.
-# Controleert eerst alles, richt dan de plugin in en start de installatie van
-# PostgreSQL op de achtergrond; de voortgang staat op de beheerpagina.
+# Wordt door DirectAdmin uitgevoerd na het uploaden van de plugin. Richt alleen
+# de plugin in; PostgreSQL zelf komt pas als de beheerder op Activeren klikt.
 set -uo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -17,7 +16,10 @@ chown -R root:root "$home/bin" "$home/lib" "$home/hooks" "$home/scripts" "$home/
 chmod -R u=rwX,go=rX "$home"
 chmod 0755 "$home"/bin/dapg "$home"/hooks/*.sh "$home"/scripts/*.sh "$home"/admin/index.html "$home"/user/index.html
 
-"$home/bin/dapg" preflight || { echo "De installatie is niet gestart; er is niets gewijzigd aan bestaande software."; exit 1; }
+"$home/bin/dapg" preflight plugin > /tmp/dapg-preflight.$$ 2>&1 || {
+	cat /tmp/dapg-preflight.$$; rm -f /tmp/dapg-preflight.$$
+	echo "De plugin is niet geïnstalleerd; er is niets gewijzigd."; exit 1; }
+rm -f /tmp/dapg-preflight.$$
 
 for u in dapg dapg-import; do
 	getent passwd "$u" > /dev/null || useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /sbin/nologin "$u" || exit 1
@@ -43,14 +45,13 @@ systemctl daemon-reload
 systemctl enable -q --now dapg-worker.path dapg-maintenance.timer || exit 1
 
 if grep -q '^MAJOR=' /var/lib/dapg/server.state 2>/dev/null; then
-	echo "PostgreSQL was al geïnstalleerd en blijft ongewijzigd."
-elif [ "${DAPG_WAIT:-no}" = yes ]; then
-	"$home/bin/dapg" task install; rc=$?
-	cat /var/log/dapg/task.log
-	exit $rc
+	echo "PostgreSQL is al actief en blijft ongewijzigd."
 else
-	"$home/bin/dapg" task-start install || exit 1
-	echo "De plugin staat klaar. PostgreSQL, pgvector en de PHP-koppeling worden nu geïnstalleerd;"
-	echo "volg de voortgang op de beheerpagina PostgreSQL."
+	echo "De plugin is geïnstalleerd. PostgreSQL zelf nog niet; eerst de controle:"
+	echo
+	"$home/bin/dapg" preflight
+	echo
+	echo "Activeer PostgreSQL op de beheerpagina PostgreSQL zodra alles in orde is,"
+	echo "of op de opdrachtregel met: dapg install (of: da build postgresql)."
 fi
 exit 0

@@ -16,7 +16,8 @@ usage() {
 
 	Server (root):
 	  dapg status                    toestand, versies en poort
-	  dapg install                   PostgreSQL, pgvector en PHP-koppeling installeren
+	  dapg preflight                 controle vooraf (checklist), verandert niets
+	  dapg install                   PostgreSQL, pgvector en PHP-koppeling installeren (activeren)
 	  dapg update                    kleine updates van PostgreSQL en pgvector
 	  dapg set PG_MAJOR <versie>     hoofdversie kiezen (16, 17, 18 of 19)
 	  dapg upgrade                   overzetten naar de gekozen hoofdversie
@@ -24,6 +25,8 @@ usage() {
 	  dapg php-extensions            pgsql en pdo_pgsql bouwen via CustomBuild
 	  dapg set <instelling> <waarde> andere instelling wijzigen
 	  dapg apply                     instellingen toepassen (herstart PostgreSQL)
+	  dapg remove-server             PostgreSQL met alle databases verwijderen, na een export
+	                                 (eerst zonder opties: laat zien wat er gebeurt)
 
 	Dezelfde acties via CustomBuild:
 	  da build postgresql | pgvector | postgresql_upgrade
@@ -80,7 +83,10 @@ need_root
 case $cmd in
 	status)          if [ "${1:-}" = --json ]; then status_json; else status_text; fi;;
 	# Bij een bestaande installatie telt wat er draait, niet wat er gekozen is.
-	preflight)       detect_os; preflight "$(state MAJOR "$(conf PG_MAJOR)")";;
+	# Zonder PostgreSQL: de checklist voor de gekozen versie. Anders, of met
+	# "plugin": alleen wat de plugin zelf nodig heeft.
+	preflight)       if [ "${1:-}" = plugin ] || is_installed; then preflight; else preflight "$(conf PG_MAJOR)"; fi;;
+	checks)          if is_installed; then checks_json; else checks_json "$(conf PG_MAJOR)"; fi;;
 	install)         server_install;;
 	update)          server_update;;
 	pgvector)        vector_update;;
@@ -88,6 +94,7 @@ case $cmd in
 	upgrade-cleanup) upgrade_cleanup;;
 	php-extensions)  php_extensions;;
 	apply)           server_apply;;
+	remove-server)   case ${1:-} in --confirm) server_remove;; --cancel) remove_cancel;; *) remove_summary; exit 1;; esac;;
 	set)             need_args $# 2; detect_os; conf_set "$1" "$2"; say "$1=$(conf "$1")"
 		case $1 in CONNECTIONS_*) if is_installed; then connections_sync || die "toepassen op bestaande gebruikers mislukt"; fi;; esac;;
 	accounts-sync)   accounts_sync;;
@@ -107,7 +114,7 @@ case $cmd in
 	cb-hook)         need_args $# 2; cb_hook "$1" "$2";;
 	cb-hooks)        case ${1:-} in install) cb_hooks_install;; remove) cb_hooks_remove;; esac;;
 	package-item)    case ${1:-} in add) package_item_add;; remove) package_item_remove;; esac;;
-	disk-usage)      n=$(is_account "${1:-}" && is_installed && account_size "$1" 2>/dev/null); say "other_quota=${n:-0}";;
+	disk-usage)      n=$(is_account "${1:-}" && is_active && account_size "$1" 2>/dev/null); say "other_quota=${n:-0}";;
 	hook)            need_args $# 1
 		(da_hook "$1") > /dev/null 2> >(while IFS= read -r l; do log "hook $1: $l"; done)
 		exit 0;;

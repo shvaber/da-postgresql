@@ -5,7 +5,7 @@ require __DIR__ . '/app.php';
 
 const URL = '/CMD_PLUGINS_ADMIN/dapg/index.html';
 const TASKS = ['install' => 'Installatie', 'update' => 'Update', 'pgvector' => 'Update van pgvector', 'upgrade' => 'Versie-upgrade',
-    'cleanup' => 'Opruimen', 'php' => 'PHP-koppeling', 'apply' => 'Instellingen toepassen'];
+    'cleanup' => 'Opruimen', 'php' => 'PHP-koppeling', 'apply' => 'Instellingen toepassen', 'remove' => 'Verwijderen van PostgreSQL'];
 
 echo css(), '<div class="dapg"><h1>PostgreSQL</h1>';
 echo main(), '</div>';
@@ -33,8 +33,20 @@ function act(array $p): string {
     switch (field($p, 'do')) {
         case 'task':
             $t = field($p, 'task');
-            return in_array($t, ['install', 'update', 'php', 'cleanup'], true) ? $start($t) : message('bad', 'Onbekende taak.');
-        case 'major': return $set('PG_MAJOR', field($p, 'major')) ?? $start(field($p, 'then') === 'upgrade' ? 'upgrade' : 'install');
+            return in_array($t, ['update', 'php', 'cleanup'], true) ? $start($t) : message('bad', 'Onbekende taak.');
+        case 'major': return $set('PG_MAJOR', field($p, 'major')) ?? $start('upgrade');
+        case 'check': return $set('PG_MAJOR', field($p, 'major')) ?? '';
+        case 'activate':
+            if ($e = $set('PG_MAJOR', field($p, 'major'))) return $e;
+            // De controle nog één keer, want sinds het laden kan er iets veranderd zijn.
+            [$rc] = dapg(['preflight']);
+            return $rc === 0 ? $start('install') : message('bad', 'Niet alle controles zijn in orde. Er is niets geïnstalleerd; zie de punten hieronder.');
+        case 'remove':
+            if (strtolower(field($p, 'confirm')) !== 'verwijderen') return message('bad', 'Typ verwijderen om te bevestigen. Er is niets verwijderd.');
+            return $start('remove');
+        case 'remove_cancel':
+            [$rc, , $err] = dapg(['remove-server', '--cancel']);
+            return $rc === 0 ? message('good', 'Verwijderen is afgebroken. PostgreSQL blijft en klanten kunnen weer verbinden.') : message('bad', h(reason($err)));
         case 'settings':
             foreach (['DEFAULT_LIMIT', 'CONNECTIONS_PER_USER', 'CONNECTIONS_PER_ACCOUNT'] as $k) if ($e = $set($k, field($p, $k))) return $e;
             foreach (['FOLLOW_DA_UPDATES', 'ACCOUNT_BACKUP'] as $k) if ($e = $set($k, field($p, $k) === 'yes' ? 'yes' : 'no')) return $e;
@@ -58,9 +70,15 @@ function page(array $s, string $key): string {
     }
     if (!$s['installed']) {
         if ($busy) return $o;
-        $o .= '<p>PostgreSQL is nog niet geïnstalleerd.</p>' . form(URL, $key, ['do' => 'major'], 'dapg-row') . '<label>Versie<select name="major">';
-        foreach ($s['supported'] as $v) $o .= '<option value="' . (int)$v['major'] . '"' . ((string)$v['major'] === $s['conf']['PG_MAJOR'] ? ' selected' : '') . '>PostgreSQL ' . (int)$v['major'] . ', updates tot ' . h(day($v['eol'])) . '</option>';
-        return $o . '</select></label><button>Installeren</button></form>';
+        if ($s['removed']) $o .= message('good', 'PostgreSQL is verwijderd op ' . h($s['removed']['date']) . '. De export van alle databases staat in <code>' . h($s['removed']['export']) . '</code>.'
+            . ($s['removed']['kept'] !== '' ? ' Gebleven, omdat andere software ze nodig heeft: ' . h($s['removed']['kept']) . '.' : ''));
+        return $o . activation($s, $key);
+    }
+    if ($s['removing']) {
+        if ($busy) return $o;
+        return $o . message('bad', 'Het verwijderen van PostgreSQL is niet afgerond. Klanten kunnen intussen niet bij hun databases.')
+            . '<div class="dapg-row">' . form(URL, $key, ['do' => 'remove', 'confirm' => 'verwijderen']) . '<button class="d">Verwijderen afmaken</button></form>'
+            . form(URL, $key, ['do' => 'remove_cancel']) . '<button class="q">Afbreken en PostgreSQL houden</button></form></div>';
     }
 
     if (!$s['running'] && !$busy) $o .= message('bad', 'PostgreSQL reageert niet. Bekijk op de server <code>journalctl -u ' . h($s['service']) . '</code>.');
@@ -103,9 +121,54 @@ function page(array $s, string $key): string {
 
     $acc = $s['running'] ? dapg_json(['accounts']) : null;
     $o .= '<h2>Accounts met databases</h2>';
-    if ($acc === null) return $o . '<p>Het overzicht kon niet worden gelezen.</p>';
-    if (!$acc) return $o . '<p>Nog geen enkel account heeft een PostgreSQL-database.</p>';
-    $o .= '<div class="dapg-scroll"><table><thead><tr><th>Account</th><th class="n">Databases</th><th class="n">Grootte</th></tr></thead><tbody>';
-    foreach ($acc as $a) $o .= '<tr><td>' . h($a['account']) . '</td><td class="n">' . (int)$a['databases'] . '</td><td class="n">' . h(size((int)$a['size'])) . '</td></tr>';
-    return $o . '</tbody></table></div>';
+    if ($acc === null) $o .= '<p>Het overzicht kon niet worden gelezen.</p>';
+    elseif (!$acc) $o .= '<p>Nog geen enkel account heeft een PostgreSQL-database.</p>';
+    else {
+        $o .= '<div class="dapg-scroll"><table><thead><tr><th>Account</th><th class="n">Databases</th><th class="n">Grootte</th></tr></thead><tbody>';
+        foreach ($acc as $a) $o .= '<tr><td>' . h($a['account']) . '</td><td class="n">' . (int)$a['databases'] . '</td><td class="n">' . h(size((int)$a['size'])) . '</td></tr>';
+        $o .= '</tbody></table></div>';
+    }
+    return $busy ? $o : $o . removal($s, $key, $acc);
+}
+
+/** Checklist en de knop Activeren, zolang PostgreSQL er niet is. */
+function activation(array $s, string $key): string {
+    $c = dapg_json(['checks']);
+    if ($c === null) return message('bad', 'De controle kon niet worden uitgevoerd. Voer op de server <code>dapg preflight</code> uit.');
+    $count = ['ok' => 0, 'let' => 0, 'fout' => 0];
+    $list = '';
+    foreach ($c['checks'] as $k) {
+        $st = isset($count[$k['state']]) ? $k['state'] : 'fout'; $count[$st]++;
+        [$icon, $say] = ['ok' => ['✓', 'in orde'], 'let' => ['!', 'let op'], 'fout' => ['✕', 'moet worden opgelost']][$st];
+        $list .= '<li class="' . $st . '"><span class="i" aria-hidden="true">' . $icon . '</span><strong>' . h($k['name'])
+            . '<span class="dapg-sr">: ' . $say . '</span></strong><span>' . h(ucfirst($k['text'])) . '.</span></li>';
+    }
+    $major = (int)$c['major'];
+    $o = '<p>De plugin is geïnstalleerd, maar PostgreSQL zelf nog niet. Hieronder staat of deze server er klaar voor is.</p>'
+        . '<h2>Controle</h2>' . form(URL, $key, ['do' => 'check'], 'dapg-row') . '<label>Versie<select name="major">';
+    foreach ($s['supported'] as $v) $o .= '<option value="' . (int)$v['major'] . '"' . ((int)$v['major'] === $major ? ' selected' : '') . '>PostgreSQL ' . (int)$v['major'] . ', updates tot ' . h(day($v['eol'])) . '</option>';
+    $o .= '</select></label><button class="q">Opnieuw controleren</button></form>';
+    $o .= $count['fout'] ? message('bad', $count['fout'] === 1 ? 'Eén punt moet eerst worden opgelost.' : $count['fout'] . ' punten moeten eerst worden opgelost.')
+        : message('good', 'Alles in orde' . ($count['let'] ? ', met ' . ($count['let'] === 1 ? 'één punt' : $count['let'] . ' punten') . ' om op te letten.' : '.'));
+    $o .= '<ul class="dapg-check">' . $list . '</ul>';
+
+    $o .= '<h2>Activeren</h2><p>Activeren voegt de pakketbron van postgresql.org toe (alleen voor PostgreSQL en pgvector), installeert PostgreSQL ' . $major
+        . ' met pgvector en maakt een eigen database aan op de poort hierboven.'
+        . ($s['conf']['PHP_EXTENSIONS'] === 'yes' ? ' Daarna worden pgsql en pdo_pgsql via CustomBuild aan PHP toegevoegd.' : '')
+        . ' Dat duurt een paar minuten; de voortgang verschijnt op deze pagina.</p>';
+    if ($c['ready']) return $o . form(URL, $key, ['do' => 'activate', 'major' => (string)$major]) . '<button>PostgreSQL ' . $major . ' activeren</button></form>';
+    return $o . '<p><button disabled>PostgreSQL ' . $major . ' activeren</button></p><p class="dapg-dim">Los eerst de punten met een kruis op en klik dan op Opnieuw controleren.</p>';
+}
+
+/** Alles weg: PostgreSQL, pgvector en de databases, na een export. */
+function removal(array $s, string $key, ?array $acc): string {
+    $n = 0; $b = 0;
+    foreach ($acc ?? [] as $a) { $n += (int)$a['databases']; $b += (int)$a['size']; }
+    $what = 'alle databases van alle klanten' . ($acc === null ? '' : ' (' . $n . ($n === 1 ? ' database, ' : ' databases, ') . size($b) . ')');
+    return '<h2>Verwijderen</h2><details><summary>PostgreSQL volledig van deze server verwijderen</summary>'
+        . '<p>Dit verwijdert PostgreSQL ' . h($s['major']) . ', pgvector en ' . h($what) . '. Eerst komt er van elke database een export in <code>/var/lib/dapg-export-…</code>, alleen leesbaar voor root. Lukt de export niet, dan wordt er niets verwijderd.</p>'
+        . '<p>Blijft staan: de plugin zelf, andere PostgreSQL-installaties op deze server, de PHP-koppeling en de bestanden in pgsql_backups van klanten. Daarna kun je PostgreSQL hier opnieuw activeren.</p>'
+        . '<p>Wil je alleen van de plugin af en PostgreSQL houden? Verwijder dan de plugin in de Plugin Manager.</p>'
+        . form(URL, $key, ['do' => 'remove'], 'dapg-row') . '<label><span>Typ <strong>verwijderen</strong> om te bevestigen</span><input type="text" name="confirm" autocomplete="off" spellcheck="false" required></label>'
+        . '<button class="d">Alles verwijderen</button></form></details>';
 }

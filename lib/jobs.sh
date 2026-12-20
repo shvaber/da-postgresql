@@ -127,7 +127,7 @@ files_json() { # account
 }
 
 # ---------------------------------------------------------------- beheertaken -
-TASKS="install update pgvector upgrade cleanup php apply"
+TASKS="install update pgvector upgrade cleanup php apply remove"
 
 # Een lopende oneshot-dienst heet in systemd "activating", niet "active".
 task_busy() { systemctl list-units --no-legend --state=activating 'dapg-task@*.service' 2>/dev/null | grep -q .; }
@@ -155,6 +155,7 @@ task_run() { # taak, aangeroepen door systemd
 			cleanup)  upgrade_cleanup;;
 			php)      php_extensions;;
 			apply)    server_apply;;
+			remove)   server_remove;;
 		esac
 	) < /dev/null > "$DAPG_LOG_DIR/task.log" 2>&1
 	rc=$?
@@ -165,7 +166,7 @@ task_run() { # taak, aangeroepen door systemd
 
 # -------------------------------------------------------- dagelijks onderhoud --
 maintain() {
-	need_root; is_installed || return 0
+	need_root; is_active || return 0
 	detect_os; layout "$(state MAJOR)"
 	local a
 	(server_lock; upgrade_settle) || alert "een eerdere upgrade is niet afgerond; zie: dapg upgrade"
@@ -222,6 +223,11 @@ status_json() {
 	printf '"pg_package":%s,"pg_offered":%s,"vector_package":%s,"vector_offered":%s,"checked":%s,' \
 		"$(json_str "$(short_version "$(kv_get "$v" PG_PACKAGE)")")" "$(json_str "$(short_version "$(kv_get "$v" PG_OFFERED)")")" \
 		"$(json_str "$(short_version "$(kv_get "$v" VECTOR_PACKAGE)")")" "$(json_str "$(short_version "$(kv_get "$v" VECTOR_OFFERED)")")" "$(json_str "$(kv_get "$v" CHECKED)")"
+	local gone=null r=$DAPG_VAR/removed
+	if [ -f "$r" ] && ! is_installed; then
+		gone="{\"export\":$(json_str "$(kv_get "$r" EXPORT)"),\"date\":$(json_str "$(kv_get "$r" DATE)"),\"kept\":$(json_str "$(kv_get "$r" KEPT)")}"
+	fi
+	printf '"removing":%s,"removed":%s,' "$([ -n "$(state REMOVING)" ] && echo true || echo false)" "$gone"
 	printf '"task":{"name":%s,"state":%s,"started":%s},"supported":[%s],"alerts":[%s],"conf":{' \
 		"$(json_str "$(kv_get "$t" NAME)")" "$(json_str "$tstate")" "$(json_str "$(kv_get "$t" STARTED)")" "$sup" "$al"
 	local sep=""
@@ -249,7 +255,7 @@ status_text() {
 # shellcheck disable=SC2154
 da_hook() { # naam
 	local u=${username:-} v
-	is_installed || return 0
+	is_active || return 0
 	is_account "$u" || return 0
 	case $1 in
 		user_create_post|user_modify_post)

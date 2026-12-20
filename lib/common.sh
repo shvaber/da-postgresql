@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # dapg - gedeelde functies: paden, instellingen, controles, meldingen.
 
-DAPG_VERSION=2.0.0
+DAPG_VERSION=2.1.0
 DAPG_ID=dapg
 
 # Alle paden zijn te overschrijven, zodat de tests op een kopie kunnen draaien.
@@ -102,7 +102,12 @@ conf_set() { # sleutel waarde
 state()     { kv_get "$DAPG_STATE" "$1" "${2:-}"; }
 state_set() { kv_set "$DAPG_STATE" "$1" "$2"; }
 is_installed() { [ -n "$(state MAJOR)" ]; }
-need_installed() { is_installed || die "PostgreSQL is nog niet geïnstalleerd"; }
+need_installed() {
+	is_installed || die "PostgreSQL is nog niet geïnstalleerd; activeer het op de beheerpagina of met: dapg install"
+	[ -z "$(state REMOVING)" ] || die "PostgreSQL wordt van deze server verwijderd"
+}
+# Geïnstalleerd en niet bezig met verwijderen: dan doen hooks en onderhoud mee.
+is_active() { is_installed && [ -z "$(state REMOVING)" ]; }
 
 # --------------------------------------------------------------- controles ---
 in_list()  { local x; for x in $2; do [ "$x" = "$1" ] && return 0; done; return 1; }

@@ -10,7 +10,8 @@ port()  { sed -n 's/^PORT=//p' /var/lib/dapg/server.state; }
 bin()   { sed -n 's/^BIN_DIR=//p' /var/lib/dapg/server.state; }
 sql()   { PGPASSWORD=$2 "$(bin)/psql" -X -qAt -h 127.0.0.1 -p "$(port)" -U "$1" -d "$3" -c "$4" 2>&1; }
 old()   { (cd / && runuser -u postgres -- psql -X -p 5432 -qAt "$@" 2>&1); }
-task()  { dapg task-start "$1" >/dev/null && while systemctl list-units --no-legend --state=activating 'dapg-task@*' | grep -q . || [ "$(sed -n 's/^STATE=//p' /var/lib/dapg/task)" = bezig ]; do sleep 0.3; done; sed -n 's/^STATE=//p' /var/lib/dapg/task; }
+waittask() { while systemctl list-units --no-legend --state=activating 'dapg-task@*' | grep -q . || [ "$(sed -n 's/^STATE=//p' /var/lib/dapg/task)" = bezig ]; do sleep 0.3; done; sed -n 's/^STATE=//p' /var/lib/dapg/task; }
+task()  { dapg task-start "$1" >/dev/null && waittask; }
 job()   { # wacht op precies deze taak
 	local id i; id=$(dapg job-submit "$@") || return 1
 	for ((i = 0; i < 300; i++)); do
@@ -317,5 +318,61 @@ t  "geen systemd-onderdelen over" "" "$(ls /etc/systemd/system | grep dapg)"
 t  "databases draaien door" "1" "$(sql jan_web $PW1 jan_shop 'select 1')"
 has "opnieuw installeren pakt alles op" "blijft ongewijzigd" "$($P/scripts/install.sh 2>&1)"
 has "klantpagina werkt weer" "jan_shop" "$(page user jan "")"
+
+section "PostgreSQL volledig verwijderen"
+stv() { sed -n "s/^$1=//p" /var/lib/dapg/server.state 2>/dev/null; }
+. /etc/os-release; case " $ID ${ID_LIKE:-} " in *debian*) FAM=debian;; *) FAM=rhel;; esac
+inst() { local p; for p in "$@"; do if [ $FAM = rhel ]; then rpm -q "$p" >/dev/null 2>&1 && echo "$p"; else [ "$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)" = "install ok installed" ] && echo "$p"; fi; done; }
+pkgs() { if [ $FAM = rhel ]; then echo "postgresql$1 postgresql$1-server pgvector_$1"; else echo "postgresql-$1 postgresql-client-$1 postgresql-$1-pgvector"; fi; }
+maj=$(stv MAJOR); prev=$((maj - 1)); data=$(stv DATA_DIR); svc=$(stv SERVICE)
+sql jan_web $PW1 jan_shop "create table laatste as select 'bewaard' as v" >/dev/null
+has "zonder --confirm alleen uitleg" "dapg remove-server --confirm" "$(dapg remove-server 2>&1)"
+t  "en verandert er niets" "1|$maj" "$(rc x dapg remove-server)|$(stv MAJOR)"
+has "beheerpagina biedt verwijderen aan" "Alles verwijderen" "$(page admin admin "")"
+has "verkeerde bevestiging geweigerd" "Er is niets verwijderd" "$(page admin admin "" "key=$(key admin admin)&do=remove&confirm=ja")"
+# Een tabel die vastzit: de export mislukt en alles blijft zoals het was.
+(cd / && runuser -u postgres -- "$(bin)/psql" -X -q -p "$(port)" -d jan_shop -c "begin; lock table items in access exclusive mode; select pg_sleep(120)") >/dev/null 2>&1 &
+sleep 1
+dapg remove-server --confirm > /root/rm1.log 2>&1; t "export lukt niet: verwijderen mislukt" 1 $?
+has "met uitleg" "Er is niets verwijderd" "$(cat /root/rm1.log)"
+t  "alles staat er nog" "$maj|1" "$(stv MAJOR)|$(sql jan_web $PW1 jan_shop 'select 1')"
+t  "geen halve export achtergebleven" "" "$(ls -d /var/lib/dapg-export-* 2>/dev/null)"
+# Onderbroken, bijvoorbeeld door een herstart: klanten blijven afgesloten tot de beheerder kiest.
+timeout -s KILL 4 dapg remove-server --confirm >/dev/null 2>&1
+adm -c "select pg_terminate_backend(pid) from pg_stat_activity where query like '%pg_sleep(120)%' and pid <> pg_backend_pid()" >/dev/null
+while pgrep -x pg_dump >/dev/null; do sleep 0.2; done
+has "beheerpagina meldt het onderbroken verwijderen" "niet afgerond" "$(page admin admin "")"
+has "klantopdrachten worden geweigerd" "wordt van deze server verwijderd" "$(dapg db-create admin admin_tmp 2>&1)"
+has "klantpagina ook" "wordt van deze server verwijderd" "$(page user jan "")"
+t  "klant kan niet verbinden" "" "$(sql jan_web $PW1 jan_shop 'select 1' | grep -x 1)"
+has "afbreken via de beheerpagina" "Verwijderen is afgebroken" "$(page admin admin "" "key=$(key admin admin)&do=remove_cancel")"
+t  "klant kan weer verbinden" 1 "$(sql jan_web $PW1 jan_shop 'select 1')"
+wait; rm -rf /var/lib/dapg-export-*
+# En nu echt.
+has "bevestigd: verwijderen gestart" "Verwijderen van PostgreSQL is gestart" "$(page admin admin "" "key=$(key admin admin)&do=remove&confirm=Verwijderen")"
+r=$(waittask); t "verwijderen lukt" klaar "$r"; [ "$r" = klaar ] || tail -40 /var/log/dapg/task.log
+dir=$(sed -n 's/^EXPORT=//p' /var/lib/dapg/removed)
+t  "export alleen voor root" "700|root" "$(stat -c '%a|%U' "$dir")"
+has "inhoudsopgave per account" "$(printf 'jan_shop\tjan\tjan_shop.dump')" "$(cat "$dir/inhoud.txt")"
+t  "export is een echte dump" PGDMP "$(head -c 5 "$dir/jan_shop.dump")"
+has "databasegebruikers gaan mee" "ROLE jan_web" "$(cat "$dir/rollen.sql")"
+t  "dienst en data weg" "|" "$(systemctl is-enabled "$svc" 2>/dev/null | grep -x enabled)|$(ls -d "$data" 2>/dev/null)"
+t  "pakketten van beide versies weg" "" "$(inst $(pkgs $prev) $(pkgs $maj))"
+t  "geen resten van de clusters" "" "$(ls -d /etc/postgresql/$prev/dapg /etc/postgresql/$maj/dapg /var/lib/postgresql/$maj/dapg /var/lib/pgsql/$maj/data 2>/dev/null)"
+t  "pakketbron weg" "" "$(ls /etc/yum.repos.d/dapg.repo /etc/apt/sources.list.d/dapg.list /etc/apt/preferences.d/dapg 2>/dev/null)"
+if [ -s /root/oud-start ]; then
+	t "bestaande PostgreSQL draait door, niet herstart" "$(cat /root/oud-start)|van de beheerder" "$(old -d postgres -c 'select pg_postmaster_start_time()')|$(old -d bestaand -c 'select v from t')"
+fi
+r=$(page admin admin ""); has "beheerpagina noemt de export" "$dir" "$r"; has "en biedt opnieuw activeren" "activeren</button>" "$r"
+has "klantpagina: niet beschikbaar" "niet beschikbaar" "$(page user jan "")"
+hook user_create_post username=jan; t "hooks blijven stil" 0 $?
+t  "plugin werkt nog" 0 "$(rc x dapg status)"
+# Opnieuw activeren en een database uit de export terugzetten.
+dapg set PG_MAJOR "$maj" >/dev/null
+t  "opnieuw activeren, met dezelfde versie" klaar "$(task install)"
+dapg db-create jan jan_shop; echo $PW1 | dapg user-create jan jan_web; dapg grant jan jan_web jan_shop
+install -o jan -g jan -m 0600 "$dir/jan_shop.dump" /home/jan/pgsql_backups/terug.dump
+has "export is via de klantpagina te importeren" "klaar|" "$(job jan import jan_shop terug.dump yes)"
+t  "met de gegevens van vlak voor het verwijderen" bewaard "$(sql jan_web $PW1 jan_shop 'select v from laatste')"
 
 echo; echo "RESULTAAT: $ok goed, $bad fout"; [ $bad -eq 0 ]

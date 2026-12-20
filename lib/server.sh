@@ -109,7 +109,18 @@ repo_url() { # versie
 	fi
 }
 
+# Welke pakketten wij zelf hebben toegevoegd; alleen die gaan er bij volledig
+# verwijderen weer af.
+own_pkgs_add() {
+	local p own
+	own=$(state OWN_PKGS)
+	if is_installed && ! grep -q '^OWN_PKGS=' "$DAPG_STATE"; then own=$(own_packages | tr '\n' ' '); fi
+	for p in "$@"; do [ -n "$(pkg_version "$p")" ] || in_list "$p" "$own" || own+=" $p"; done
+	state_set OWN_PKGS "$(xargs <<< "$own")"
+}
+
 pkg_install() {
+	own_pkgs_add "$@"
 	if [ "$OS_FAMILY" = rhel ]; then
 		local v=$L_MAJOR rc
 		# Alleen wat wij zelf toevoegen, halen we straks uit het zoekpad.
@@ -225,69 +236,139 @@ used_elsewhere() { # hoofdversie
 # Wat een eerdere, mislukte installatie van ons achterliet. Het merkteken wordt
 # alleen gezet nadat is vastgesteld dat de map nog leeg was; er staat dus nooit
 # data van een ander in, en ook geen data van klanten.
+# pg_dropcluster ruimt alleen zijn eigen bestanden op. Onze twee bestanden in de
+# clustermap bleven anders staan, en dan lijkt het alsof er nog een cluster is.
+clear_leftovers() { # hoofdversie; raakt nooit een map met een echt cluster
+	local d=/etc/postgresql/$1/dapg
+	[ "$OS_FAMILY" = debian ] && [ ! -e "$d/postgresql.conf" ] || return 0
+	rm -f "$d/conf.d/dapg.conf" "$d/dapg_hba.conf"
+	rmdir "$d/conf.d" "$d" 2>/dev/null
+	return 0
+}
+drop_cluster() { # hoofdversie
+	if [ -e "/etc/postgresql/$1/dapg/postgresql.conf" ]; then pg_dropcluster --stop "$1" dapg || return 1; fi
+	clear_leftovers "$1"
+}
+
 clear_partial() { # hoofdversie
 	layout "$1"
 	systemctl stop "$L_SERVICE" 2>/dev/null; systemctl disable -q "$L_SERVICE" 2>/dev/null
 	if [ "$OS_FAMILY" = rhel ]; then rm -rf -- "${L_DATA:?}"
-	elif [ -e "$L_ETC" ]; then pg_dropcluster --stop "$1" dapg || return 1; fi
+	else drop_cluster "$1" || return 1; fi
 }
 
-preflight() {
-	local major=$1 bad=0 n
-	layout "$major"
-	in_list "$major" "$PG_SUPPORTED" || { err "PostgreSQL $major wordt niet ondersteund (wel: $PG_SUPPORTED)"; bad=1; }
-	[ -d /run/systemd/system ] || { err "systemd is nodig"; bad=1; }
-	[ -x /usr/local/bin/php ] || { err "/usr/local/bin/php ontbreekt; bouw eerst PHP met CustomBuild"; bad=1; }
-	if [ -x /usr/local/bin/php ] && ! /usr/local/bin/php -n -r \
-		'exit(PHP_VERSION_ID >= 70400 && function_exists("json_decode") && function_exists("hash_hmac") && function_exists("proc_open") ? 0 : 1);'; then
-		err "/usr/local/bin/php moet PHP 7.4 of hoger zijn, met json en hash ingebouwd"; bad=1
-	fi
-	have curl || { err "curl ontbreekt"; bad=1; }
+# Elke controle wordt een regel op de checklist: toestand (ok; let = let op, maar
+# geen bezwaar; fout = eerst oplossen), onderwerp en uitleg. Verandert niets.
+CHECKS=()
+check() { CHECKS+=("$1"$'\t'"$2"$'\t'"$3"); }
+os_name() { (. /etc/os-release; printf '%s' "${PRETTY_NAME:-$ID $VERSION_ID}"); }
 
+# Wat de plugin zelf nodig heeft: de pagina's, de hooks en de taken.
+checks_plugin() {
+	local n
+	if ! (detect_os) > /dev/null 2>&1; then
+		check fout Besturingssysteem "$(os_name) op $(uname -m) wordt niet ondersteund; wel AlmaLinux, Rocky Linux en RHEL 8 tot en met 10, Debian 12 en 13, Ubuntu 22.04 en 24.04"
+		return 1
+	fi
+	detect_os
+	check ok Besturingssysteem "$(os_name), $OS_ARCH"
 	if [ -x "$DA_BIN" ]; then
 		n=$("$DA_BIN" version 2>/dev/null | grep -oE '1\.[0-9]{3,}' | head -n 1)
-		if [ -n "$n" ] && [ "${n#1.}" -lt 689 ]; then
-			err "DirectAdmin $n is te oud; 1.689 of nieuwer is nodig"; bad=1
-		fi
+		if [ -z "$n" ]; then check let DirectAdmin "versie niet vast te stellen; 1.689 of nieuwer is nodig"
+		elif [ "${n#1.}" -lt 689 ]; then check fout DirectAdmin "versie $n is te oud; 1.689 of nieuwer is nodig"
+		else check ok DirectAdmin "versie $n"; fi
 		if [ "$("$DA_BIN" config-get plugins_allowed_run_as 2>/dev/null)" = 0 ]; then
-			err "plugins_allowed_run_as staat uit in directadmin.conf; deze plugin heeft dat nodig"; bad=1
-		fi
+			check fout "Rechten van plugins" "de instelling plugins_allowed_run_as staat uit in directadmin.conf; deze plugin heeft die nodig"
+		else check ok "Rechten van plugins" "pagina's mogen als eigen gebruiker draaien"; fi
 	else
-		err "DirectAdmin is niet gevonden in $DA_DIR"; bad=1
+		check fout DirectAdmin "niet gevonden in $DA_DIR"
 	fi
-
-	if ! is_installed; then
-		if used_elsewhere "$major"; then
-			err "PostgreSQL $major draait hier al voor iets anders en zou door de installatie worden herstart."
-			err "kies een andere versie met: dapg set PG_MAJOR <$PG_SUPPORTED>"
-			bad=1
-		fi
-		if [ "$OS_FAMILY" = rhel ] && [ "$(state INSTALLING)" != "$major" ] && [ -n "$(ls -A "$L_DATA" 2>/dev/null)" ]; then
-			err "er staat al een PostgreSQL $major in $L_DATA die niet van deze plugin is."
-			err "die blijft onaangeroerd; kies een andere versie met: dapg set PG_MAJOR <$PG_SUPPORTED>"
-			bad=1
-		fi
-		if [ "$OS_FAMILY" = debian ] && [ "$(state INSTALLING)" != "$major" ] && [ -e "$L_ETC" ]; then
-			err "er bestaat al een cluster $major/dapg dat niet bij deze installatie hoort"; bad=1
-		fi
-		n=$(df -Pm /var/lib 2>/dev/null | awk 'NR==2 {print $4}')
-		if [ -n "$n" ] && [ "$n" -lt 1500 ]; then
-			err "te weinig ruimte in /var/lib: $n MB vrij, 1500 MB nodig"; bad=1
-		fi
+	if [ -x /usr/local/bin/php ] && n=$(/usr/local/bin/php -n -r 'echo PHP_VERSION; exit(PHP_VERSION_ID >= 70400 &&
+		function_exists("json_decode") && function_exists("hash_hmac") && function_exists("proc_open") ? 0 : 1);' 2>/dev/null); then
+		check ok PHP "$n in /usr/local/bin/php"
+	elif [ -x /usr/local/bin/php ]; then
+		check fout PHP "/usr/local/bin/php moet PHP 7.4 of nieuwer zijn, met json, hash en proc_open"
+	else
+		check fout PHP "/usr/local/bin/php ontbreekt; bouw eerst PHP met CustomBuild"
 	fi
-	if ! curl -fsSI -m 20 -o /dev/null "$(repo_url "$major")"; then
-		err "PostgreSQL $major is niet beschikbaar voor dit systeem, of postgresql.org is onbereikbaar"; bad=1
-	fi
-	[ $bad -eq 0 ] || return 1
-
-	if ! is_installed; then
-		[ -d "$DA_DIR/plugins/postgresql" ] &&
-			say "De oude plugin 'postgresql' is aanwezig en blijft gewoon werken."
-		for n in $(configured_ports | sort -un); do
-			say "Er is al een PostgreSQL op poort $n; die blijft onaangeroerd. Wij nemen een vrije poort."
-		done
-	fi
+	n=""; [ -d /run/systemd/system ] || n+=" systemd"; have curl || n+=" curl"
+	if [ -z "$n" ]; then check ok Systeemprogramma\'s "aanwezig: systemd en curl"
+	else check fout Systeemprogramma\'s "ontbreekt:$n"; fi
 	return 0
+}
+
+# Wat er nodig is om PostgreSQL $1 te installeren.
+checks_server() { # hoofdversie
+	local major=$1 n p ports host
+	layout "$major"
+	if ! in_list "$major" "$PG_SUPPORTED"; then
+		check fout "PostgreSQL $major" "wordt op dit systeem niet ondersteund; kies uit: $PG_SUPPORTED"; return 0
+	fi
+	check ok "PostgreSQL $major" "beveiligingsupdates tot $(date -d "$(pg_eol "$major")" +%d-%m-%Y)"
+	if used_elsewhere "$major"; then
+		check fout "Bestaande installaties" "PostgreSQL $major draait hier al voor iets anders en zou bij het installeren worden herstart; kies een andere versie"
+	elif [ "$OS_FAMILY" = rhel ] && [ "$(state INSTALLING)" != "$major" ] && [ -n "$(ls -A "$L_DATA" 2>/dev/null)" ]; then
+		check fout "Bestaande installaties" "in $L_DATA staat al een PostgreSQL $major die niet van deze plugin is; die blijft onaangeroerd, kies een andere versie"
+	elif [ "$OS_FAMILY" = debian ] && [ "$(state INSTALLING)" != "$major" ] && [ -e "$L_ETC/postgresql.conf" ]; then
+		check fout "Bestaande installaties" "er bestaat al een cluster $major/dapg dat niet bij deze installatie hoort"
+	else
+		check ok "Bestaande installaties" "geen andere PostgreSQL $major op deze server"
+	fi
+	if p=$(free_port); then
+		ports=$(configured_ports | sort -un | paste -sd, - | sed 's/,/, /g')
+		n="poort $p, alleen bereikbaar vanaf deze server"
+		[ -z "$ports" ] || n+="; de PostgreSQL op poort $ports blijft onaangeroerd"
+		check ok Poort "$n"
+	else
+		check fout Poort "geen vrije poort tussen 5432 en 5460"
+	fi
+	n=$(df -Pm /var/lib 2>/dev/null | awk 'NR==2 {print $4}')
+	if [ -z "$n" ]; then check let Schijfruimte "niet vast te stellen voor /var/lib"
+	elif [ "$n" -lt 1500 ]; then check fout Schijfruimte "$n MB vrij in /var/lib; minstens 1500 MB nodig"
+	else check ok Schijfruimte "$((n / 1024)) GB vrij in /var/lib"; fi
+	host=download.postgresql.org; [ "$OS_FAMILY" = rhel ] || host=apt.postgresql.org
+	if ! curl -fsSI -m 10 -o /dev/null "$(repo_url "$major")"; then
+		check fout Pakketbron "niet bereikbaar: $host, of er is daar geen PostgreSQL $major voor dit systeem; controleer uitgaand verkeer naar $host (poort 443)"
+	elif [ "$OS_FAMILY" = debian ] && foreign_apt_source; then
+		check ok Pakketbron "de bron van apt.postgresql.org die hier al staat, wordt gebruikt"
+	else
+		check ok Pakketbron "van postgresql.org, alleen voor PostgreSQL en pgvector"
+	fi
+	if [ "$(conf PHP_EXTENSIONS)" != yes ]; then check ok PHP-koppeling "staat uit (PHP_EXTENSIONS=no)"
+	elif [ -z "$(php_missing)" ]; then check ok PHP-koppeling "al aanwezig: pgsql en pdo_pgsql"
+	elif [ -d "$CB_DIR" ]; then check ok PHP-koppeling "CustomBuild voegt pgsql en pdo_pgsql toe aan elke PHP-versie"
+	else check let PHP-koppeling "CustomBuild niet gevonden; PostgreSQL werkt wel, maar de PHP-extensies pgsql en pdo_pgsql voeg je zelf toe"; fi
+	[ ! -d "$DA_DIR/plugins/postgresql" ] ||
+		check let "Oude plugin" "de plugin postgresql blijft werken; zijn databases gaan niet vanzelf over (wel met export en import)"
+	return 0
+}
+
+run_checks() { # [hoofdversie]; zonder versie alleen wat de plugin zelf nodig heeft
+	CHECKS=()
+	if checks_plugin && [ -n "${1:-}" ]; then checks_server "$1"; fi
+	! printf '%s\n' "${CHECKS[@]}" | grep -q '^fout'
+}
+
+preflight() { # [hoofdversie] -> checklist als tekst; uitkomst 1 als er iets fout is
+	local line s n t rc=0
+	run_checks "${1:-}" || rc=1
+	for line in "${CHECKS[@]}"; do
+		IFS=$'\t' read -r s n t <<< "$line"
+		case $s in ok) s="ok    ";; let) s="LET OP";; *) s="FOUT  ";; esac
+		printf '  %s %s: %s\n' "$s" "$n" "$t"
+	done
+	return $rc
+}
+
+checks_json() { # [hoofdversie]
+	local line s n t sep="" ready=true
+	run_checks "${1:-}" || ready=false
+	printf '{"major":%s,"ready":%s,"checks":[' "$(json_str "${1:-}")" "$ready"
+	for line in "${CHECKS[@]}"; do
+		IFS=$'\t' read -r s n t <<< "$line"
+		printf '%s{"state":%s,"name":%s,"text":%s}' "$sep" "$(json_str "$s")" "$(json_str "$n")" "$(json_str "$t")"; sep=,
+	done
+	printf ']}\n'
 }
 
 # ------------------------------------------------------------- configuratie ---
@@ -385,10 +466,11 @@ server_install() {
 	need_root; server_lock; detect_os
 	local major port
 	major=$(conf PG_MAJOR)
+	[ -z "$(state REMOVING)" ] || die "PostgreSQL wordt van deze server verwijderd; maak dat eerst af: dapg remove-server --confirm"
 	if is_installed; then server_update_locked; return; fi
 
 	step "Controle vooraf voor PostgreSQL $major"
-	preflight "$major" || return 1
+	preflight "$major" || die "niet alle controles zijn in orde; er is niets geïnstalleerd"
 	if [ -n "$(state INSTALLING)" ]; then
 		say "Resten van de vorige poging worden eerst opgeruimd."
 		clear_partial "$(state INSTALLING)" || die "opruimen van de vorige poging mislukt"
@@ -408,6 +490,7 @@ server_install() {
 		PGSETUP_INITDB_OPTIONS="--data-checksums --encoding=UTF8 --locale=C.UTF-8" \
 			"$L_BIN/postgresql-$major-setup" initdb || die "aanmaken van de database mislukt"
 	else
+		clear_leftovers "$major"
 		pg_createcluster -p "$port" --encoding=UTF8 --locale=C.UTF-8 "$major" dapg -- --data-checksums > /dev/null ||
 			die "aanmaken van de database mislukt"
 	fi
@@ -427,6 +510,7 @@ server_install() {
 	chmod 0644 "$DAPG_STATE"
 	log "geïnstalleerd: PostgreSQL $major op poort $port"
 
+	rm -f "$DAPG_VAR/removed"
 	accounts_sync
 	refresh_versions
 	say "PostgreSQL $(running_version) met pgvector $(vector_version) draait op poort $port."
@@ -669,11 +753,12 @@ upgrade_initdb_options() { # oud
 
 upgrade_debian() { # oud nieuw poort
 	rollback_debian() {
-		if [ -e "/etc/postgresql/$2/dapg" ]; then pg_dropcluster --stop "$2" dapg; fi
+		drop_cluster "$2"
 		pg_conftool "$1" dapg set port "$3"
 		echo auto > "/etc/postgresql/$1/dapg/start.conf"
 		systemctl enable -q "postgresql@$1-dapg"; systemctl start "postgresql@$1-dapg"
 	}
+	clear_leftovers "$2"
 	if ! pg_upgradecluster --method=upgrade -v "$2" "$1" dapg; then
 		# Kan ook mislukken in de laatste stap, als de nieuwe versie al in gebruik is.
 		layout "$2"; [ "$(live_major)" = "$2" ] || { rollback_debian "$@"; return 1; }
@@ -694,11 +779,233 @@ upgrade_cleanup() {
 	layout "$old"
 	systemctl is-active -q "$L_SERVICE" && die "$L_SERVICE draait nog; er wordt niets verwijderd"
 	step "Data van PostgreSQL $old verwijderen ($(du -sh "$L_DATA" | cut -f1))"
-	if [ "$OS_FAMILY" = rhel ]; then rm -rf -- "${L_DATA:?}"; else pg_dropcluster "$old" dapg || return 1; fi
+	if [ "$OS_FAMILY" = rhel ]; then rm -rf -- "${L_DATA:?}"; else drop_cluster "$old" || return 1; fi
 	state_set OLD_MAJOR ""
 	write_repo "$(state MAJOR)"
 	log "oude data van PostgreSQL $old verwijderd"
 	say "Opgeruimd. De programmabestanden van versie $old staan er nog; die kunnen met de pakketbeheerder weg."
+}
+
+# ------------------------------------------------------- volledig verwijderen --
+# PostgreSQL van deze plugin van de server halen, met alle databases. Eerst komt
+# er van elke database een export; lukt dat niet, dan blijft alles staan. Wat er
+# al was vóór de plugin, blijft ongemoeid.
+EXPORT_BASE=/var/lib/dapg-export
+
+remove_summary() {
+	need_root; is_installed || die "PostgreSQL is niet geïnstalleerd"; detect_os; layout "$(state MAJOR)"
+	local n size
+	if [ -n "$(state REMOVING)" ]; then
+		say "Het verwijderen van PostgreSQL is niet afgerond; klanten kunnen nu niet verbinden."
+		say "Afmaken: dapg remove-server --confirm"
+		say "Afbreken, zolang PostgreSQL nog draait: dapg remove-server --cancel"
+		return 0
+	fi
+	IFS='|' read -r n size < <(pg_super postgres <<< "SELECT count(*), pg_size_pretty(coalesce(sum(pg_database_size(oid)), 0)) FROM pg_database WHERE datallowconn AND datname NOT IN ('template1', 'postgres', '$TEMPLATE_DB')" 2>/dev/null)
+	say "Dit verwijdert PostgreSQL $(state MAJOR) en pgvector, met alle databases: ${n:-?} database(s), ${size:-?}."
+	say "Eerst komt er van elke database een export in $EXPORT_BASE-<datum>, alleen voor root."
+	say "Blijft staan: de plugin, andere PostgreSQL-installaties, de PHP-koppeling en de bestanden van klanten."
+	say ""
+	say "Doorgaan: dapg remove-server --confirm"
+}
+
+server_remove() {
+	need_root; is_installed || die "PostgreSQL is niet geïnstalleerd"; server_lock; detect_os
+	local dir
+	[ -z "$(state UPGRADING)" ] || die "er is een upgrade niet afgerond; los dat eerst op met: dapg upgrade"
+	dir=$(state REMOVE_EXPORT)
+	if [ -n "$dir" ] && [ -f "$dir/inhoud.txt" ]; then
+		say "De export van de vorige poging staat al in $dir; verder met verwijderen."
+	else
+		remove_export || return 1
+		dir=$(state REMOVE_EXPORT)
+	fi
+	remove_software
+
+	# Terug naar "niet geïnstalleerd", met een verwijzing naar de export.
+	printf 'EXPORT=%s\nDATE=%s\nKEPT=%s\n' "$dir" "$(date '+%F %H:%M')" "${REMOVE_KEPT:-}" > "$DAPG_VAR/removed"
+	chmod 0644 "$DAPG_VAR/removed"
+	rm -f -- "${DAPG_STATE:?}" "$DAPG_VAR/versions" "$DAPG_VAR/pending" "$DAPG_VAR/limits.sql"
+	find "$DAPG_ACCOUNTS" "$JOBS" "$FILES" "$QUEUE" "$DAPG_SPOOL/new" "$DAPG_VAR/tmp" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+	accounts_sync > /dev/null
+	log "PostgreSQL verwijderd; export in $dir"
+	say ""
+	say "PostgreSQL is verwijderd. De export staat in $dir"
+	[ -z "${REMOVE_KEPT:-}" ] || say "Deze pakketten zijn gebleven, omdat andere software ze nodig heeft: $REMOVE_KEPT"
+	say "Opnieuw beginnen kan met Activeren op de beheerpagina, of: dapg install"
+}
+
+# Klanten afsluiten en van elke database een export maken.
+remove_export() {
+	local major port mb free limits list dir oid db acct file n=0
+	major=$(state MAJOR); port=$(state PORT); layout "$major"
+	[ -n "$(running_version 2>/dev/null)" ] ||
+		die "PostgreSQL draait niet, dus er kan geen export worden gemaakt. Start het eerst: systemctl start $L_SERVICE"
+	! grep -qsx 'state=bezig' "$JOBS"/*.job || die "er loopt nog een import of export van een klant; probeer het over een paar minuten opnieuw"
+	mb=$(pg_super postgres <<< "SELECT (coalesce(sum(pg_database_size(oid)), 0) / 1048576)::bigint FROM pg_database WHERE datname <> 'template0'") ||
+		die "PostgreSQL is niet bereikbaar"
+	free=$(df -Pm /var/lib | awk 'NR==2 {print $4}')
+	[ "$free" -gt $((mb + 500)) ] || die "te weinig ruimte voor de export: $free MB vrij in /var/lib, $((mb + 500)) MB nodig. Er is niets verwijderd."
+
+	step "Klanten afsluiten"
+	# Niemand anders kan nog verbinden, zodat de export alles bevat. De oude
+	# instellingen gaan eerst naar een bestand: ook na een herstart zijn ze terug te zetten.
+	if [ ! -f "$DAPG_VAR/limits.sql" ]; then
+		limits=$(pg_super postgres <<< "SELECT format('ALTER DATABASE %I WITH ALLOW_CONNECTIONS %s CONNECTION LIMIT %s;', datname, CASE WHEN datallowconn THEN 'true' ELSE 'false' END, datconnlimit) FROM pg_database WHERE datname <> 'template0'") ||
+			die "PostgreSQL is niet bereikbaar"
+		(umask 077; printf '%s\n' "$limits" > "$DAPG_VAR/limits.sql") || die "$DAPG_VAR/limits.sql schrijven mislukt"
+	fi
+	state_set REMOVING yes
+	pg_super postgres <<-'SQL' || remove_failed "klanten afsluiten mislukt"
+	SELECT format('ALTER DATABASE %I WITH ALLOW_CONNECTIONS true CONNECTION LIMIT 0', datname) FROM pg_database WHERE datname <> 'template0' \gexec
+	SELECT pg_terminate_backend(s.pid) FROM pg_stat_activity s JOIN pg_roles r ON r.oid = s.usesysid WHERE NOT r.rolsuper \g /dev/null
+	SQL
+
+	step "Export maken"
+	dir=$EXPORT_BASE-$(date +%Y%m%d-%H%M%S)
+	install -d -m 0700 "$dir" || remove_failed "map $dir aanmaken mislukt"
+	list=$(pg_super postgres -F $'\t' <<-SQL
+		SELECT d.oid, d.datname, coalesce((SELECT string_agg(substr(a.rolname, 6), ',') FROM pg_auth_members m
+			JOIN pg_roles a ON a.oid = m.member WHERE m.roleid = d.datdba AND left(a.rolname, 5) = 'acct.'), '')
+		FROM pg_database d WHERE d.datname NOT IN ('template0', 'template1', '$TEMPLATE_DB') ORDER BY d.datname
+		SQL
+	) || remove_failed "lijst van databases niet te lezen" "$dir"
+	(cd / && runuser -u postgres -- "$L_BIN/pg_dumpall" -h "$SOCKET_DIR" -p "$port" --globals-only) > "$dir/rollen.sql" ||
+		remove_failed "export van de databasegebruikers mislukt" "$dir"
+	printf 'database\taccount\tbestand\n' > "$dir/inhoud.new"
+	while IFS=$'\t' read -r oid db acct; do
+		[ -n "$oid" ] || continue
+		if [[ $db =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]]; then file=$db.dump; else file=database-$oid.dump; fi
+		say "  $db"
+		# Een tabel die langer dan een halve minuut vastzit, laat de export mislukken
+		# in plaats van eindeloos te wachten.
+		(cd / && runuser -u postgres -- env PGDATABASE="$db" "$L_BIN/pg_dump" -h "$SOCKET_DIR" -p "$port" -Fc --lock-wait-timeout=30s) > "$dir/$file" &&
+			"$L_BIN/pg_restore" -l "$dir/$file" > /dev/null || remove_failed "export van database $db mislukt" "$dir"
+		printf '%s\t%s\t%s\n' "$db" "$acct" "$file" >> "$dir/inhoud.new"
+		n=$((n + 1))
+	done <<< "$list"
+	cat > "$dir/LEESMIJ.txt" <<-TXT
+	Export van PostgreSQL $major, gemaakt door de DirectAdmin-plugin dapg op $(date '+%F %H:%M'),
+	vlak voordat PostgreSQL van deze server werd verwijderd.
+
+	inhoud.txt   welke database bij welk DirectAdmin-account hoorde, en in welk bestand
+	rollen.sql   alle databasegebruikers met hun versleutelde wachtwoorden
+	*.dump       één bestand per database (pg_dump, custom-formaat)
+
+	Terugzetten nadat PostgreSQL opnieuw is geactiveerd: maak de database aan op de
+	klantpagina, zet het .dump-bestand in pgsql_backups van de klant en kies Importeren.
+	Of als root: pg_restore --no-owner -d <database> <bestand>.dump
+	TXT
+	mv "$dir/inhoud.new" "$dir/inhoud.txt"
+	chmod 0600 "$dir"/*
+	state_set REMOVE_EXPORT "$dir"
+	say "$n database(s) geëxporteerd naar $dir ($(du -sh "$dir" | cut -f1))."
+}
+
+remove_failed() { # melding [half afgemaakte exportmap]
+	[ -z "${2:-}" ] || rm -rf -- "${2:?}"
+	remove_reopen || die "$1. Er is niets verwijderd, maar klanten kunnen nog niet verbinden; herstel dat met: dapg remove-server --cancel"
+	die "$1. Er is niets verwijderd; klanten kunnen weer verbinden"
+}
+
+remove_reopen() {
+	if [ -f "$DAPG_VAR/limits.sql" ]; then
+		pg_super postgres < "$DAPG_VAR/limits.sql" > /dev/null || return 1
+		rm -f "$DAPG_VAR/limits.sql"
+	fi
+	state_set REMOVING ""; state_set REMOVE_EXPORT ""
+}
+
+remove_cancel() {
+	need_root; is_installed || die "PostgreSQL is niet geïnstalleerd"; server_lock; detect_os; layout "$(state MAJOR)"
+	[ -n "$(state REMOVING)" ] || die "er wordt niets verwijderd"
+	[ -n "$(running_version 2>/dev/null)" ] || die "PostgreSQL draait niet meer; maak het verwijderen af met: dapg remove-server --confirm"
+	remove_reopen || die "de oude toegang kon niet worden teruggezet; zie $DAPG_VAR/limits.sql"
+	log "verwijderen afgebroken"
+	say "Verwijderen is afgebroken. PostgreSQL blijft en klanten kunnen weer verbinden."
+}
+
+remove_software() {
+	local v
+	step "PostgreSQL stoppen en de data verwijderen"
+	log "verwijderen van PostgreSQL gestart; export in $(state REMOVE_EXPORT)"
+	for v in $(state MAJOR) $(state OLD_MAJOR); do
+		layout "$v"
+		systemctl disable -q --now "$L_SERVICE" 2>/dev/null
+		if [ "$OS_FAMILY" = rhel ]; then rm -rf -- "${L_DATA:?}"
+		else drop_cluster "$v" || die "cluster $v/dapg verwijderen mislukt"; fi
+	done
+	[ "$OS_FAMILY" != rhel ] || rm -rf /var/lib/pgsql/dapg-upgrade.*
+	step "Pakketten verwijderen"
+	# shellcheck disable=SC2046
+	remove_packages $(own_packages)
+	rm -f /etc/yum.repos.d/dapg.repo /etc/pki/rpm-gpg/RPM-GPG-KEY-DAPG \
+		/etc/apt/sources.list.d/dapg.list /etc/apt/preferences.d/dapg /usr/share/keyrings/dapg-pgdg.asc
+	[ "$OS_FAMILY" = rhel ] || apt-get -qq update > /dev/null 2>&1
+	systemctl daemon-reload
+}
+
+own_packages() {
+	local v p
+	if grep -q '^OWN_PKGS=' "$DAPG_STATE"; then
+		for p in $(state OWN_PKGS); do echo "$p"; done
+	else
+		# Geïnstalleerd met 2.0.0, die dit nog niet bijhield: de pakketten van onze versies.
+		for v in $(state MAJOR) $(state OLD_MAJOR); do
+			layout "$v"
+			for p in $L_PKGS; do
+				[ "$p" != "postgresql$v-libs" ] || in_list "$v" "$(state OWN_LIBS)" || continue
+				echo "$p"
+			done
+		done
+	fi | sort -u
+}
+
+# Gebruikt een andere PostgreSQL deze programma's nog?
+keep_for_others() { # pakket
+	local v
+	for v in 16 17 18 19; do
+		if [ "$OS_FAMILY" = debian ]; then
+			case $1 in *-"$v"|*-"$v"-*) used_elsewhere "$v" && return 0;; esac
+		else
+			case $1 in postgresql"$v"*|pgvector_"$v") pgrep -f "^/usr/pgsql-$v/bin/postgres" > /dev/null && return 0;; esac
+		fi
+	done
+	return 1
+}
+
+remove_packages() { # pakketten
+	local p left=() next=() gone=yes
+	REMOVE_KEPT=""
+	for p in "$@"; do
+		[ -n "$(pkg_version "$p")" ] || continue
+		if keep_for_others "$p"; then say "  $p blijft: een andere PostgreSQL gebruikt het nog"; REMOVE_KEPT+=" $p"; continue; fi
+		left+=("$p")
+	done
+	if [ ${#left[@]} -gt 0 ] && ! pkg_remove "${left[@]}"; then
+		# Iets anders heeft een van deze pakketten nodig: dan zoveel mogelijk van de rest.
+		while [ $gone = yes ] && [ ${#left[@]} -gt 0 ]; do
+			gone=no; next=()
+			for p in "${left[@]}"; do if pkg_remove "$p"; then gone=yes; else next+=("$p"); fi; done
+			left=(${next[@]+"${next[@]}"})
+		done
+		REMOVE_KEPT+=" ${left[*]}"
+	fi
+	REMOVE_KEPT=$(xargs <<< "$REMOVE_KEPT")
+	[ -z "$REMOVE_KEPT" ] || warn "deze pakketten blijven staan: $REMOVE_KEPT"
+	return 0
+}
+
+# Verwijdert precies deze pakketten en nooit iets dat ervan afhangt.
+pkg_remove() {
+	if [ "$OS_FAMILY" = rhel ]; then
+		rpm -e "$@" > /dev/null 2>&1
+	else
+		local extra
+		extra=$(apt-get -s remove "$@" 2>/dev/null | sed -n 's/^Remv \([^ :]*\).*/\1/p' | while IFS= read -r p; do in_list "$p" "$*" || echo "$p"; done)
+		[ -z "$extra" ] || return 1
+		DEBIAN_FRONTEND=noninteractive apt-get -y -qq remove "$@" > /dev/null 2>&1
+	fi
 }
 
 # Opnieuw inlezen na het wijzigen van een instelling.
@@ -802,15 +1109,15 @@ cb_hook() { # commando fase
 		# Meelopen met CustomBuild. Een storing bij ons mag CustomBuild en de hooks
 		# van de beheerder nooit laten afbreken, dus hier is de uitkomst altijd 0.
 		updates/post|update_versions/post|cron_execute/post)
-			is_installed && [ "$(conf FOLLOW_DA_UPDATES)" = yes ] || return 0
+			is_active && [ "$(conf FOLLOW_DA_UPDATES)" = yes ] || return 0
 			(server_update) || alert "bijwerken van PostgreSQL via CustomBuild ($1) is niet gelukt; probeer: dapg update"
 			return 0;;
 		system_updates/post)
-			is_installed || return 0
+			is_active || return 0
 			(server_lock; detect_os; after_packages) || alert "PostgreSQL kon na de systeemupdates niet worden gecontroleerd; probeer: dapg update"
 			return 0;;
 		show_updates/post|versions/post)
-			is_installed || return 0
+			is_active || return 0
 			(show_updates); return 0;;
 	esac
 }

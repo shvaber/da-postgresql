@@ -16,9 +16,9 @@ one() { # systeem versie [geen]
 	docker exec -e FROM="$2" "$n" bash -c '
 		mkdir -p /etc/dapg; echo "PG_MAJOR=$FROM" > /etc/dapg/dapg.conf
 		(cd / && runuser -u postgres -- psql -p 5432 -qAtc "select pg_postmaster_start_time()") > /root/oud-start 2>/dev/null
-		bash /root/failures.sh before &&
-		{ DAPG_WAIT=yes /usr/local/directadmin/plugins/dapg/scripts/install.sh > /root/install.log 2>&1 || { cat /root/install.log; exit 1; }; } &&
-		bash /root/failures.sh upgrade; a=$?; bash /root/run.sh; b=$?; exit $((a + b))'
+		bash /root/failures.sh before; a=$?
+		grep -q "^MAJOR=" /var/lib/dapg/server.state 2>/dev/null || exit 1
+		bash /root/failures.sh upgrade; a=$((a + $?)); bash /root/run.sh; b=$?; exit $((a + b))'
 }
 for c in "$@"; do IFS=: read -r s v e <<< "$c"; { one "$s" "$v" "$e" > "$OUT/$s.log" 2>&1; echo $? > "$OUT/$s.rc"; } & done; wait
 r=0

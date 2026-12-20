@@ -1,8 +1,9 @@
 # PostgreSQL voor DirectAdmin
 
 Plugin die PostgreSQL met pgvector op een DirectAdmin-server zet en klanten hun
-eigen databases laat beheren. Installeren is één stap; versies beheer je via
-CustomBuild of de beheerpagina.
+eigen databases laat beheren. Na het installeren controleert de beheerpagina of de
+server er klaar voor is; staat alles op groen, dan klik je op Activeren. Versies beheer
+je via CustomBuild of de beheerpagina.
 
 ## Wat je krijgt
 
@@ -31,7 +32,7 @@ CustomBuild of de beheerpagina.
 - DirectAdmin 1.689 of nieuwer, met CustomBuild en PHP 7.4 of nieuwer op `/usr/local/bin/php`.
 - 1,5 GB vrije ruimte en uitgaand verkeer naar postgresql.org.
 
-De rest installeert de plugin zelf. Ontbreekt er iets, dan stopt hij vóór er iets is gewijzigd.
+De rest installeert de plugin zelf. Wat er nog ontbreekt, staat op de checklist van de beheerpagina.
 
 ## Installeren
 
@@ -41,18 +42,44 @@ Pakket maken:
 ./build.sh
 ```
 
-Upload `dist/dapg-2.0.0.tar.gz` in DirectAdmin bij Plugin Manager, of op de server:
+Upload `dist/dapg-2.1.0.tar.gz` in DirectAdmin bij Plugin Manager, of op de server:
 
 ```bash
-mkdir -p /usr/local/directadmin/plugins/dapg && tar xzf dapg-2.0.0.tar.gz -C /usr/local/directadmin/plugins/dapg && /usr/local/directadmin/plugins/dapg/scripts/install.sh
+mkdir -p /usr/local/directadmin/plugins/dapg && tar xzf dapg-2.1.0.tar.gz -C /usr/local/directadmin/plugins/dapg && /usr/local/directadmin/plugins/dapg/scripts/install.sh
 ```
 
-PostgreSQL wordt daarna op de achtergrond geïnstalleerd. De voortgang staat op de
-beheerpagina. Een andere versie dan 18? Zet die vooraf klaar:
+Dat zet alleen de plugin neer: pagina's, hooks, systemd-taken en het pakketveld.
+Mist er iets wat de plugin zelf nodig heeft (DirectAdmin, PHP, systemd,
+`plugins_allowed_run_as`), dan stopt hij en is er niets gewijzigd.
+
+PostgreSQL zelf komt pas bij **Activeren**, op de beheerpagina PostgreSQL. Daar staat
+eerst een checklist:
+
+| Controle | Waarop |
+| --- | --- |
+| Besturingssysteem, DirectAdmin, PHP, systemd en curl | Wat de plugin nodig heeft |
+| PostgreSQL-versie | Wordt die hier ondersteund; kies 16, 17, 18 of 19 |
+| Bestaande installaties | Draait dezelfde versie hier al voor iets anders |
+| Poort | Welke poort de plugin neemt; een bestaande PostgreSQL blijft op de zijne |
+| Schijfruimte | Minstens 1,5 GB vrij in `/var/lib` |
+| Pakketbron | Is postgresql.org bereikbaar en heeft het deze versie voor dit systeem |
+| PHP-koppeling | Kan CustomBuild `pgsql` en `pdo_pgsql` toevoegen |
+
+Een kruis moet eerst worden opgelost; Activeren kan pas als er geen meer zijn. Een
+uitroepteken is een aandachtspunt dat activeren niet tegenhoudt. Bij Activeren loopt
+de controle nog één keer, daarna volgt de installatie met de voortgang op de pagina.
+
+Op de opdrachtregel gaat het net zo:
 
 ```bash
-mkdir -p /etc/dapg && echo PG_MAJOR=17 > /etc/dapg/dapg.conf
+dapg preflight
 ```
+
+```bash
+dapg install
+```
+
+`da build postgresql` doet hetzelfde als `dapg install`.
 
 ## Versies beheren
 
@@ -156,7 +183,39 @@ meldt dat. Kies dan:
 - **Databases van de oude plugin `postgresql`** worden niet overgezet. Beide plugins kunnen naast elkaar draaien; overzetten gaat met een export en import.
 - **Schijfgebruik** telt alleen mee als `count_other_disk_usage=1` in `directadmin.conf` staat. De plugin zet dat niet aan.
 - **Import en export** mogen twee uur duren. Er lopen er hooguit drie tegelijk, één per klant.
-- **Verwijderen** van de plugin haalt alles weg uit DirectAdmin, CustomBuild en systemd. PostgreSQL en de databases blijven draaien.
+
+## Verwijderen
+
+Er zijn twee manieren, met een heel verschillend gevolg.
+
+| Wat | Gevolg |
+| --- | --- |
+| Plugin verwijderen in de Plugin Manager | Haalt de plugin weg uit DirectAdmin, CustomBuild en systemd. PostgreSQL en alle databases blijven draaien. Opnieuw installeren pakt alles weer op. |
+| **PostgreSQL verwijderen** op de beheerpagina | Haalt PostgreSQL, pgvector en alle databases van alle klanten weg, na een export. De plugin blijft, zodat je opnieuw kunt activeren. |
+
+PostgreSQL verwijderen vraagt om het woord `verwijderen` als bevestiging en gaat dan zo:
+
+1. Klanten worden afgesloten, zodat de export compleet is.
+2. Van elke database komt een export in `/var/lib/dapg-export-<datum>`, alleen voor root,
+   met de databasegebruikers en een lijst welke database bij welk account hoorde.
+   Er moet genoeg ruimte zijn; anders begint het niet.
+3. Lukt de export niet, dan stopt het en krijgen klanten hun toegang terug. Er is dan niets verwijderd.
+4. Daarna gaan de data, de pakketten en de pakketbron weg.
+
+Pakketten gaan alleen weg als de plugin ze zelf heeft geïnstalleerd en niets anders ze
+nodig heeft. Blijven staan: een andere PostgreSQL op de server, `postgresql-common` en
+`libpq5` op Debian en Ubuntu, de gebruiker `postgres`, de PHP-extensies `pgsql` en
+`pdo_pgsql` en de bestanden in `pgsql_backups` van klanten. De export bewaart de plugin;
+die ruim je zelf op als je hem niet meer nodig hebt.
+
+Op de opdrachtregel laat `dapg remove-server` eerst zien wat er gebeurt;
+`dapg remove-server --confirm` voert het uit. Wordt het verwijderen onderbroken, dan
+blijven klanten afgesloten. `dapg remove-server --confirm` maakt het dan af,
+`dapg remove-server --cancel` breekt het af zolang PostgreSQL nog draait. Op de
+beheerpagina staan dezelfde twee knoppen.
+
+Een database uit de export terugzetten na opnieuw activeren: maak de database aan op de
+klantpagina, zet het `.dump`-bestand in `pgsql_backups` van de klant en kies Importeren.
 
 ## Problemen oplossen
 
@@ -170,7 +229,8 @@ meldt dat. Kies dan:
 ## Testen
 
 `tests/all.sh` bouwt wegwerpservers in Docker en doorloopt installatie, beheer, scheiding
-tussen klanten, back-up en herstel, upgrade, mislukte installaties en verwijdering.
+tussen klanten, back-up en herstel, upgrade, mislukte installaties, de checklist en
+het verwijderen van de plugin en van PostgreSQL.
 
 ## Herkomst
 

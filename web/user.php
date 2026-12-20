@@ -16,9 +16,14 @@ function account(): string {
 }
 
 function main(): string {
-    if (!is_file('/var/lib/dapg/server.state') || strpos((string)file_get_contents('/var/lib/dapg/server.state'), "\nMAJOR=") === false) {
-        return message('warn', 'PostgreSQL wordt nog ingericht. Probeer het over een paar minuten opnieuw.');
+    $state = (string)@file_get_contents('/var/lib/dapg/server.state');
+    if (!preg_match('/^MAJOR=[0-9]+$/m', $state)) {
+        $task = (string)@file_get_contents('/var/lib/dapg/task');
+        return preg_match('/^NAME=install$/m', $task) && preg_match('/^STATE=bezig$/m', $task)
+            ? message('warn', 'PostgreSQL wordt nog ingericht. Probeer het over een paar minuten opnieuw.')
+            : message('warn', 'PostgreSQL is op deze server niet beschikbaar. Neem contact op met de beheerder.');
     }
+    if (preg_match('/^REMOVING=yes$/m', $state)) return message('warn', 'PostgreSQL wordt van deze server verwijderd. Neem contact op met de beheerder.');
     $a = account();
     if ($a === '') return message('bad', 'Dit account is niet bekend bij PostgreSQL. Neem contact op met de beheerder.');
 

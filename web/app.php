@@ -122,8 +122,15 @@ function css(): string {
 .dapg form.i{display:inline}
 .dapg details{border:1px solid var(--l);border-radius:6px;padding:.55rem .8rem;margin:.6rem 0}
 .dapg summary{cursor:pointer;font-weight:600}
+.dapg button:disabled{opacity:.45;cursor:not-allowed}
+.dapg-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.dapg-check{list-style:none;padding:0;margin:.6rem 0;border-top:1px solid var(--l)}
+.dapg-check li{display:grid;grid-template-columns:1.4rem minmax(9rem,13rem) 1fr;gap:.15rem .7rem;padding:.5rem .2rem;border-bottom:1px solid var(--l);align-items:baseline}
+.dapg-check .i{font-weight:700;text-align:center}
+.dapg-check .ok .i{color:#2e7d4f}.dapg-check .let .i{color:#b7791f}.dapg-check .fout .i{color:#c0392b}
+.dapg-check strong{font-weight:600}
 .dapg-tag{display:inline-block;padding:.05rem .5rem;border:1px solid var(--l);border-radius:99px;font-size:.85rem;margin:.1rem .25rem .1rem 0}
-@media(max-width:560px){.dapg dl{grid-template-columns:1fr;gap:0}.dapg dd{margin-bottom:.5rem}}
+@media(max-width:560px){.dapg dl{grid-template-columns:1fr;gap:0}.dapg dd{margin-bottom:.5rem}.dapg-check li{grid-template-columns:1.4rem 1fr}.dapg-check li>span:last-child{grid-column:2}}
 </style>
 CSS;
 }

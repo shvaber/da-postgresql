@@ -37,7 +37,7 @@ cat > $DA/directadmin <<'BIN'
 #!/bin/bash
 case ${1:-} in
 	version) echo "Version: DirectAdmin v.1.717";;
-	config-get) [ "${2:-}" = plugins_allowed_run_as ] && echo 1 || sed -n "s/^$2=//p" /usr/local/directadmin/conf/directadmin.conf;;
+	config-get) v=$(sed -n "s/^$2=//p" /usr/local/directadmin/conf/directadmin.conf); [ -z "$v" ] && [ "$2" = plugins_allowed_run_as ] && v=1; echo "$v";;
 	build) shift
 		case ${1:-} in
 			php_pgsql|php_pdo_pgsql) echo "compileren nagebootst: $1"; echo "${1#php_}" >> /root/php-modules; exit 0;;

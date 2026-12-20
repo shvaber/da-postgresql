@@ -18,5 +18,6 @@ systemctl daemon-reload
 [ "$(readlink /usr/local/bin/dapg 2>/dev/null)" = "$home/bin/dapg" ] && rm -f /usr/local/bin/dapg
 
 echo "De plugin is verwijderd. PostgreSQL en alle databases staan er nog en blijven draaien."
-echo "Opnieuw installeren van de plugin pakt ze gewoon weer op."
+echo "Opnieuw installeren van de plugin pakt ze gewoon weer op. Wil je PostgreSQL zelf ook weg,"
+echo "installeer de plugin dan opnieuw en kies op de beheerpagina: PostgreSQL verwijderen."
 exit 0

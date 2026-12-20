@@ -10,23 +10,53 @@ svc() { [ $FAM = rhel ] && echo "postgresql-$1" || echo "postgresql@$1-dapg"; }
 # Debian start een cluster via pg_ctlcluster; een kapotte binary werkt op beide.
 block()   { mkdir -p "/etc/systemd/system/$(svc "$1").service.d"; printf '[Service]\nExecStartPre=/bin/false\n' > "/etc/systemd/system/$(svc "$1").service.d/test.conf"; systemctl daemon-reload; }
 unblock() { rm -rf "/etc/systemd/system/$(svc "$1").service.d"; systemctl daemon-reload; systemctl reset-failed "$(svc "$1")" 2>/dev/null; }
+has() { if grep -qF -- "$2" <<< "$3"; then echo "ok    $1"; else bad=$((bad+1)); printf 'FOUT  %s\n      zocht: %s\n      in:    %s\n' "$1" "$2" "$(head -c 300 <<< "$3")"; fi; }
+no()  { if grep -qF -- "$2" <<< "$3"; then bad=$((bad+1)); printf 'FOUT  %s (gevonden: %s)\n' "$1" "$2"; else echo "ok    $1"; fi; }
+page() { local as=dapg; [ "$1" = admin ] && as=root
+	(cd / && runuser -u $as -- env -i PATH=/usr/bin:/bin USER="$2" USERNAME="$2" SESSION_ID=s1 QUERY_STRING="$3" REQUEST_METHOD="$([ $# -gt 3 ] && echo POST || echo GET)" POST="${4:-}" $P/$1/index.html 2>&1); }
+key() { page "$1" "$2" "" | grep -oE 'name="key" value="[0-9a-f]+"' | head -1 | grep -oE '[0-9a-f]{64}'; }
+waittask() { while systemctl list-units --no-legend --state=activating 'dapg-task@*' | grep -q . || [ "$(sed -n 's/^STATE=//p' /var/lib/dapg/task)" = bezig ]; do sleep 0.3; done; sed -n 's/^STATE=//p' /var/lib/dapg/task; }
+inst() { local p; for p in "$@"; do if [ $FAM = rhel ]; then rpm -q "$p" >/dev/null 2>&1 && echo "$p"; else [ "$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)" = "install ok installed" ] && echo "$p"; fi; done; }
+srvpkg() { [ $FAM = rhel ] && echo "postgresql$1-server" || echo "postgresql-$1"; }
 sq() { (cd / && runuser -u postgres -- "$(st BIN_DIR)/psql" -X -qAt -p "$(st PORT)" "$@" 2>&1); }
 v=$(sed -n 's/^PG_MAJOR=//p' /etc/dapg/dapg.conf)
 
 case $1 in
 before)
-	echo "--- installatie die misgaat"
+	echo "--- plugin installeren"
+	echo plugins_allowed_run_as=0 >> $DA/conf/directadmin.conf
+	$P/scripts/install.sh > /root/f0.log 2>&1; t "plugins zonder eigen rechten: installatie weigert" 1 $?
+	has "met uitleg" "plugins_allowed_run_as staat uit" "$(cat /root/f0.log)"
+	t "en laat niets achter" "" "$(getent passwd dapg; ls /etc/systemd/system | grep dapg; find $DA/custombuild/custom -name 'dapg*'; ls /usr/local/bin/dapg 2>/dev/null)"
+	sed -i '/^plugins_allowed_run_as=/d' $DA/conf/directadmin.conf
 	cp /etc/hosts /root/hosts; printf '127.0.0.1 download.postgresql.org apt.postgresql.org\n' >> /etc/hosts
-	DAPG_WAIT=yes $P/scripts/install.sh > /root/f1.log 2>&1; t "geen internet: installatie weigert" 1 $?
-	t "en laat niets achter" "" "$(getent passwd dapg; ls /etc/systemd/system | grep dapg; find $DA/custombuild/custom -name 'dapg*'; ls /usr/local/bin/dapg 2>/dev/null; ls /etc/yum.repos.d 2>/dev/null | grep dapg)"
+	$P/scripts/install.sh > /root/f1.log 2>&1; t "plugin installeren lukt ook zonder internet" 0 $?
+	has "uitvoer toont de controle" "FOUT   Pakketbron" "$(cat /root/f1.log)"
+	has "en wat de volgende stap is" "Activeer PostgreSQL op de beheerpagina" "$(cat /root/f1.log)"
+	t "PostgreSQL zelf is nog niet geïnstalleerd" "" "$(st MAJOR)$(ls /etc/yum.repos.d/dapg.repo /etc/apt/sources.list.d/dapg.list 2>/dev/null)$(inst "$(srvpkg "$v")")"
+	r=$(page admin admin ""); has "beheerpagina toont de checklist" "Pakketbron" "$r"
+	has "met het probleem" '<li class="fout">' "$r"; has "en Activeren uitgeschakeld" "<button disabled>" "$r"; no "geen PHP-fouten" "Fatal" "$r"
+	has "activeren wordt geweigerd" "Niet alle controles zijn in orde" "$(page admin admin "" "key=$(key admin admin)&do=activate&major=$v")"
+	t "er is niets gestart" "" "$(cat /var/lib/dapg/task 2>/dev/null)"
+	has "klantpagina: niet beschikbaar" "niet beschikbaar" "$(page user jan "")"
 	cat /root/hosts > /etc/hosts
+	r=$(page admin admin ""); has "met internet alles in orde" "Alles in orde" "$r"; no "geen rode punten" '<li class="fout">' "$r"
+	has "bestaande PostgreSQL wordt genoemd" "blijft onaangeroerd" "$([ -s /root/oud-start ] && echo "$r" || echo blijft onaangeroerd)"
+	has "andere versie kiezen en controleren" '<option value="16" selected>' "$(page admin admin "" "key=$(key admin admin)&do=check&major=16")"
+	page admin admin "" "key=$(key admin admin)&do=check&major=$v" > /dev/null
+
+	echo "--- activeren dat misgaat"
 	block "$v"
-	DAPG_WAIT=yes $P/scripts/install.sh > /root/f2.log 2>&1; t "dienst start niet: installatie mislukt" 1 $?
+	has "activeren start de installatie" "Installatie is gestart" "$(page admin admin "" "key=$(key admin admin)&do=activate&major=$v")"
+	t "dienst start niet: installatie mislukt" mislukt "$(waittask)"
 	t "telt niet als geïnstalleerd" "" "$(st MAJOR)"
-	t "toestand op de beheerpagina" mislukt "$(sed -n 's/^STATE=//p' /var/lib/dapg/task)"
+	r=$(page admin admin ""); has "beheerpagina toont de fout" "Installatie is mislukt" "$r"; has "en weer de checklist" "activeren</button>" "$r"
 	$P/hooks/user_create_post.sh; t "hooks blijven stil zonder database" 0 $?
 	unblock "$v"
-	# De echte installatie hierna moet dit zelf oplossen.
+
+	echo "--- activeren"
+	has "opnieuw activeren" "Installatie is gestart" "$(page admin admin "" "key=$(key admin admin)&do=activate&major=$v")"
+	r=$(waittask); t "PostgreSQL $v is actief" "klaar|$v" "$r|$(st MAJOR)"; [ "$r" = klaar ] || tail -40 /var/log/dapg/task.log
 	;;
 upgrade)
 	echo "--- upgrade die misgaat"
