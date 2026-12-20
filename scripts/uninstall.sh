@@ -5,6 +5,10 @@ set -uo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 home=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd) || exit 1
 [ "$(id -u)" -eq 0 ] || { echo "FOUT: verwijderen moet als root"; exit 1; }
+# Een kopie in een andere map (een pakket met een andere naam) is nooit
+# geïnstalleerd. Die mag niets weghalen van de echte plugin in plugins/dapg.
+[ "$home" = /usr/local/directadmin/plugins/dapg ] || {
+	echo "Deze kopie in $home was niet geïnstalleerd; op de server is niets veranderd."; exit 0; }
 
 if systemctl list-units --no-legend --state=activating 'dapg-task@*.service' | grep -q .; then
 	echo "FOUT: er loopt nog een taak; wacht tot die klaar is"; exit 1

@@ -7,7 +7,7 @@ require __DIR__ . '/app.php';
 const URL = '/CMD_PLUGINS/dapg/index.html';
 
 echo css(), '<div class="dapg"><h1>PostgreSQL</h1>';
-echo main(), '</div>';
+echo cards(main()), '</div>';
 
 function account(): string {
     $c = array_unique(array_diff([env('USER'), env('USERNAME')], ['', 'dapg', 'root', 'diradmin', 'nobody']));
@@ -122,7 +122,7 @@ function page_list(string $a, array $info): string {
 
 function page_db(string $a, array $info, array $d): string {
     $db = $d['name']; $url = URL . '?db=' . rawurlencode($db); $key = form_key('user', $a);
-    $s = '<p><a href="' . URL . '">Alle databases</a></p><h2><code>' . h($db) . '</code></h2><p class="dapg-dim">' . h(size((int)$d['size'])) . '</p>';
+    $s = '<p class="dapg-crumb"><a href="' . URL . '">Alle databases</a><span class="dapg-dim" aria-hidden="true">›</span><code>' . h($db) . '</code><span class="dapg-dim">' . h(size((int)$d['size'])) . '</span></p>';
 
     $s .= '<h2>Toegang</h2>';
     if ($d['users']) {

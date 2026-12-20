@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # dapg - gedeelde functies: paden, instellingen, controles, meldingen.
 
-DAPG_VERSION=2.1.0
+DAPG_VERSION=2.2.0
 DAPG_ID=dapg
 
 # Alle paden zijn te overschrijven, zodat de tests op een kopie kunnen draaien.

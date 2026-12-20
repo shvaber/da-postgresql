@@ -42,10 +42,16 @@ Pakket maken:
 ./build.sh
 ```
 
-Upload `dist/dapg-2.1.0.tar.gz` in DirectAdmin bij Plugin Manager, of op de server:
+Upload `dist/dapg.tar.gz` in DirectAdmin bij Plugin Manager. Het pakket staat ook bij
+elke [release](https://github.com/YloXx/da-postgresql/releases/latest). Laat de naam
+`dapg.tar.gz`: DirectAdmin maakt de map aan op basis van de bestandsnaam, tot de eerste punt.
+Een pakket `dapg-2.1.0.tar.gz` komt dus in `plugins/dapg-2` terecht en weigert dan te
+installeren. Verwijder die kopie in de Plugin Manager; dat raakt niets anders.
+
+Op de server gaat het zo:
 
 ```bash
-mkdir -p /usr/local/directadmin/plugins/dapg && tar xzf dapg-2.1.0.tar.gz -C /usr/local/directadmin/plugins/dapg && /usr/local/directadmin/plugins/dapg/scripts/install.sh
+mkdir -p /usr/local/directadmin/plugins/dapg && tar xzf dapg.tar.gz -C /usr/local/directadmin/plugins/dapg && /usr/local/directadmin/plugins/dapg/scripts/install.sh
 ```
 
 Dat zet alleen de plugin neer: pagina's, hooks, systemd-taken en het pakketveld.

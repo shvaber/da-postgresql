@@ -8,7 +8,7 @@ const TASKS = ['install' => 'Installatie', 'update' => 'Update', 'pgvector' => '
     'cleanup' => 'Opruimen', 'php' => 'PHP-koppeling', 'apply' => 'Instellingen toepassen', 'remove' => 'Verwijderen van PostgreSQL'];
 
 echo css(), '<div class="dapg"><h1>PostgreSQL</h1>';
-echo main(), '</div>';
+echo cards(main()), '</div>';
 
 function main(): string {
     $who = env('USER') . '|' . env('USERNAME'); $msg = '';

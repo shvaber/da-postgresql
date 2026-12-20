@@ -24,6 +24,14 @@ v=$(sed -n 's/^PG_MAJOR=//p' /etc/dapg/dapg.conf)
 case $1 in
 before)
 	echo "--- plugin installeren"
+	# Pakket met versienummer in de naam: DirectAdmin zet het in plugins/dapg-2.
+	cp -a $P $DA/plugins/dapg-2
+	$DA/plugins/dapg-2/scripts/install.sh > /root/f00.log 2>&1; t "verkeerde map: installatie weigert" 1 $?
+	has "met uitleg" "Upload het pakket als dapg.tar.gz" "$(cat /root/f00.log)"
+	t "en laat niets achter" "" "$(getent passwd dapg; ls /etc/systemd/system | grep dapg; ls /var/lib/dapg /var/spool/dapg 2>/dev/null; find $DA/custombuild/custom -name 'dapg*'; ls /usr/local/bin/dapg 2>/dev/null)"
+	$DA/plugins/dapg-2/scripts/uninstall.sh > /root/f00.log 2>&1; t "die kopie verwijderen kan" 0 $?
+	has "zonder iets te veranderen" "niets veranderd" "$(cat /root/f00.log)"
+	rm -rf $DA/plugins/dapg-2
 	echo plugins_allowed_run_as=0 >> $DA/conf/directadmin.conf
 	$P/scripts/install.sh > /root/f0.log 2>&1; t "plugins zonder eigen rechten: installatie weigert" 1 $?
 	has "met uitleg" "plugins_allowed_run_as staat uit" "$(cat /root/f0.log)"

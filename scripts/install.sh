@@ -6,8 +6,14 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 home=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd) || exit 1
 [ "$(id -u)" -eq 0 ] || { echo "FOUT: de installatie moet als root draaien"; exit 1; }
+# DirectAdmin maakt de map aan op basis van de bestandsnaam van het pakket, tot de
+# eerste punt: dapg-2.1.0.tar.gz komt in plugins/dapg-2 terecht.
 [ "$home" = /usr/local/directadmin/plugins/dapg ] || {
-	echo "FOUT: de plugin moet in /usr/local/directadmin/plugins/dapg staan (nu: $home)"; exit 1; }
+	echo "FOUT: de plugin staat in $home, maar hoort in /usr/local/directadmin/plugins/dapg."
+	echo "DirectAdmin haalt de mapnaam uit de bestandsnaam. Upload het pakket als dapg.tar.gz,"
+	echo "zonder versienummer in de naam."
+	echo "Er is niets gewijzigd. Verwijder ${home##*/} in de Plugin Manager; dat raakt niets anders."
+	exit 1; }
 
 # Nooit de eigenaar uit het pakket overnemen: dat nummer kan van een klant zijn.
 # Wat als root draait, mag bovendien alleen root kunnen wijzigen.

@@ -21,5 +21,5 @@ fi
 docker cp -q tests/sim.sh "$name:/root/sim.sh"
 docker exec -e EXISTING_PG="${EXISTING_PG:-yes}" "$name" bash /root/sim.sh
 # Het echte pakket, uitgepakt alsof de bestanden van een gewone gebruiker zijn.
-docker cp -q "dist/dapg-$(sed -n 's/^version=//p' plugin.conf).tar.gz" "$name:/root/dapg.tar.gz"
+docker cp -q dist/dapg.tar.gz "$name:/root/dapg.tar.gz"
 docker exec "$name" sh -c 'mkdir -p /usr/local/directadmin/plugins/dapg && tar xzf /root/dapg.tar.gz -C /usr/local/directadmin/plugins/dapg && chown -R jan: /usr/local/directadmin/plugins/dapg'

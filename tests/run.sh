@@ -310,6 +310,13 @@ t  "nog steeds bereikbaar" "1" "$(sql jan_web $PW1 jan_shop 'select 1')"
 [ ! -s /root/oud-start ] || t "bestaande PostgreSQL nog steeds onaangeroerd" "$(cat /root/oud-start)" "$(old -d postgres -c 'select pg_postmaster_start_time()')"
 
 section "plugin verwijderen en terugzetten"
+# Een kopie in plugins/dapg-2 (pakket met versienummer in de naam) verwijderen
+# mag niets van de echte plugin weghalen.
+cp -a $P $DA/plugins/dapg-2
+t  "verkeerde kopie verwijderen" 0 "$(rc x $DA/plugins/dapg-2/scripts/uninstall.sh)"
+rm -rf $DA/plugins/dapg-2
+t  "echte plugin blijft compleet" "dapg-maintenance.timer|$P/bin/dapg|yes" "$(ls /etc/systemd/system | grep -x dapg-maintenance.timer)|$(readlink /usr/local/bin/dapg)|$(find $DA/custombuild/custom -name 'dapg*' | grep -q . && echo yes)"
+t  "en blijft draaien" "active" "$(systemctl is-active dapg-maintenance.timer)"
 t  "verwijderen" 0 "$(rc x $P/scripts/uninstall.sh)"
 t  "niets van dapg in CustomBuild" "" "$(find $DA/custombuild/custom -name 'dapg*')"
 t  "eigen hook van de beheerder blijft" "$DA/custombuild/custom/hooks/updates/post/eigen.sh" "$(find $DA/custombuild/custom/hooks -type f)"
