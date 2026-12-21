@@ -127,7 +127,7 @@ files_json() { # account
 }
 
 # ---------------------------------------------------------------- beheertaken -
-TASKS="install update pgvector upgrade cleanup php apply remove"
+TASKS="install update pgvector upgrade cleanup php adminer apply remove"
 
 # Een lopende oneshot-dienst heet in systemd "activating", niet "active".
 task_busy() { systemctl list-units --no-legend --state=activating 'dapg-task@*.service' 2>/dev/null | grep -q .; }
@@ -154,6 +154,7 @@ task_run() { # taak, aangeroepen door systemd
 			upgrade)  server_upgrade;;
 			cleanup)  upgrade_cleanup;;
 			php)      php_extensions;;
+			adminer)  adminer_install;;
 			apply)    server_apply;;
 			remove)   server_remove;;
 		esac
@@ -173,6 +174,15 @@ maintain() {
 	layout "$(state MAJOR)"
 	accounts_sync
 	connections_sync || alert "verbindingen per gebruiker konden niet worden bijgewerkt"
+	sso_expire
+	# Adminer bijwerken of herstellen. Lukte het nog nooit (bijvoorbeeld geen
+	# verbinding met github.com), dan staat dat al in de checklist.
+	if [ "$(conf ADMINER)" = yes ] && { [ "$(state ADMINER)" != "$ADMINER_VERSION" ] || ! adminer_complete; }; then
+		if ! (adminer_install) > /dev/null 2>&1; then
+			if [ -n "$(state ADMINER)" ]; then alert "Adminer kon niet worden bijgewerkt of hersteld; probeer: dapg adminer"
+			else log "Adminer installeren lukt nog niet; probeer: dapg adminer"; fi
+		fi
+	fi
 	keep_system_libpq
 	sync_vector || alert "pgvector kon niet in elke database worden bijgewerkt, zie $DAPG_LOG_DIR/dapg.log"
 	refresh_index
@@ -228,10 +238,11 @@ status_json() {
 		gone="{\"export\":$(json_str "$(kv_get "$r" EXPORT)"),\"date\":$(json_str "$(kv_get "$r" DATE)"),\"kept\":$(json_str "$(kv_get "$r" KEPT)")}"
 	fi
 	printf '"removing":%s,"removed":%s,' "$([ -n "$(state REMOVING)" ] && echo true || echo false)" "$gone"
+	printf '"adminer":%s,"adminer_url":%s,"adminer_latest":%s,' "$(json_str "$(state ADMINER)")" "$(json_str "$(state ADMINER_URL)")" "$(json_str "$ADMINER_VERSION")"
 	printf '"task":{"name":%s,"state":%s,"started":%s},"supported":[%s],"alerts":[%s],"conf":{' \
 		"$(json_str "$(kv_get "$t" NAME)")" "$(json_str "$tstate")" "$(json_str "$(kv_get "$t" STARTED)")" "$sup" "$al"
 	local sep=""
-	for k in PG_MAJOR DEFAULT_LIMIT CONNECTIONS_PER_USER CONNECTIONS_PER_ACCOUNT MAX_CONNECTIONS TEMP_FILE_LIMIT FOLLOW_DA_UPDATES PHP_EXTENSIONS ACCOUNT_BACKUP; do
+	for k in PG_MAJOR DEFAULT_LIMIT CONNECTIONS_PER_USER CONNECTIONS_PER_ACCOUNT MAX_CONNECTIONS TEMP_FILE_LIMIT FOLLOW_DA_UPDATES PHP_EXTENSIONS ACCOUNT_BACKUP ADMINER ADMINER_HOURS; do
 		printf '%s"%s":%s' "$sep" "$k" "$(json_str "$(conf "$k")")"; sep=,
 	done
 	printf '}}\n'
@@ -246,6 +257,8 @@ status_text() {
 	say "Dienst     : $(state SERVICE)"
 	say "Data       : $(state DATA_DIR)"
 	say "PHP        : $(state PHP_STATUS onbekend)"
+	if [ -n "$(state ADMINER)" ]; then say "Adminer    : $(state ADMINER), $(state ADMINER_URL)"
+	else say "Adminer    : niet geïnstalleerd$([ "$(conf ADMINER)" = yes ] || echo ' (ADMINER=no)')"; fi
 	[ -z "$(state OLD_MAJOR)" ] || say "Oude data  : PostgreSQL $(state OLD_MAJOR), opruimen met: dapg upgrade-cleanup"
 }
 

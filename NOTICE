@@ -10,3 +10,7 @@ staan in de git-geschiedenis.
 
 De map keys/ bevat de openbare ondertekensleutels van de pakketbronnen van de
 PostgreSQL Global Development Group (postgresql.org).
+
+Adminer (https://www.adminer.org/, Jakub Vrána) zit niet in dit pakket. De plugin
+downloadt het bij het activeren van GitHub en controleert de vaste controlesom.
+Adminer valt onder de Apache License 2.0 of de GNU GPL versie 2.

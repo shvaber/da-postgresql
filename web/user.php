@@ -9,12 +9,6 @@ const URL = '/CMD_PLUGINS/dapg/index.html';
 echo css(), '<div class="dapg"><h1>PostgreSQL</h1>';
 echo cards(main()), '</div>';
 
-function account(): string {
-    $c = array_unique(array_diff([env('USER'), env('USERNAME')], ['', 'dapg', 'root', 'diradmin', 'nobody']));
-    $a = count($c) === 1 ? (string)reset($c) : '';
-    return preg_match('/^[a-z][a-z0-9_-]{0,31}$/D', $a) && is_file("/var/lib/dapg/accounts/$a") ? $a : '';
-}
-
 function main(): string {
     $state = (string)@file_get_contents('/var/lib/dapg/server.state');
     if (!preg_match('/^MAJOR=[0-9]+$/m', $state)) {
@@ -85,6 +79,17 @@ function credentials(string $title, string $a, string $user, string $pw, string 
     return message('good', h($title) . ' Bewaar het wachtwoord nu; het wordt maar één keer getoond.') . '<pre>' . h($env) . '</pre>';
 }
 
+/** Knop die Adminer opent in een nieuw tabblad, al ingelogd (zie web/adminer.php). */
+function adminer_button(array $info, string $key, string $db = ''): string {
+    if (empty($info['adminer'])) return '';
+    // Het kenmerk staat ook in het adres, voor het geval DirectAdmin in RAW-modus
+    // geen formuliergegevens doorgeeft.
+    $q = http_build_query(['key' => $key] + ($db !== '' ? ['db' => $db] : []));
+    return '<div class="dapg-row"><form method="post" action="/CMD_PLUGINS/dapg/adminer.raw?' . h($q) . '" target="_blank" rel="noopener">'
+        . '<input type="hidden" name="key" value="' . h($key) . '">' . ($db !== '' ? '<input type="hidden" name="db" value="' . h($db) . '">' : '')
+        . '<button class="q" title="Tabellen en gegevens bekijken en wijzigen in de browser. De login vervalt na ' . (int)$info['adminer_hours'] . ' uur.">Openen in Adminer</button></form></div>';
+}
+
 function page_list(string $a, array $info): string {
     $key = form_key('user', $a); $n = count($info['databases']); $lim = $info['limit'];
     $full = $lim !== 'unlimited' && $n >= (int)$lim;
@@ -100,7 +105,7 @@ function page_list(string $a, array $info): string {
             $s .= '<tr><td><code>' . h($d['name']) . '</code></td><td>' . ($u ?: '<span class="dapg-dim">geen</span>') . '</td><td class="n">' . h(size((int)$d['size']))
                 . '</td><td class="x"><a href="' . URL . '?db=' . h(rawurlencode($d['name'])) . '">Beheren</a></td></tr>';
         }
-        $s .= '</tbody></table></div>';
+        $s .= '</tbody></table></div>' . adminer_button($info, $key);
     } else $s .= '<p>Er is nog geen database. Maak hieronder de eerste aan.</p>';
 
     if ($full) $s .= '<p class="dapg-dim">Het maximum van dit pakket is bereikt.</p>';
@@ -122,7 +127,8 @@ function page_list(string $a, array $info): string {
 
 function page_db(string $a, array $info, array $d): string {
     $db = $d['name']; $url = URL . '?db=' . rawurlencode($db); $key = form_key('user', $a);
-    $s = '<p class="dapg-crumb"><a href="' . URL . '">Alle databases</a><span class="dapg-dim" aria-hidden="true">›</span><code>' . h($db) . '</code><span class="dapg-dim">' . h(size((int)$d['size'])) . '</span></p>';
+    $s = '<p class="dapg-crumb"><a href="' . URL . '">Alle databases</a><span class="dapg-dim" aria-hidden="true">›</span><code>' . h($db) . '</code><span class="dapg-dim">' . h(size((int)$d['size'])) . '</span></p>'
+        . adminer_button($info, $key, $db);
 
     $s .= '<h2>Toegang</h2>';
     if ($d['users']) {

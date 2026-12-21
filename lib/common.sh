@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # dapg - gedeelde functies: paden, instellingen, controles, meldingen.
 
-DAPG_VERSION=2.2.0
+DAPG_VERSION=2.3.0
 DAPG_ID=dapg
 
 # Alle paden zijn te overschrijven, zodat de tests op een kopie kunnen draaien.
@@ -79,6 +79,8 @@ conf() {
 		FOLLOW_DA_UPDATES)    kv_get "$DAPG_CONF" FOLLOW_DA_UPDATES yes;;
 		PHP_EXTENSIONS)       kv_get "$DAPG_CONF" PHP_EXTENSIONS yes;;
 		ACCOUNT_BACKUP)       kv_get "$DAPG_CONF" ACCOUNT_BACKUP yes;;
+		ADMINER)              kv_get "$DAPG_CONF" ADMINER yes;;
+		ADMINER_HOURS)        kv_get "$DAPG_CONF" ADMINER_HOURS 4;;
 		*) die "onbekende instelling: $1";;
 	esac
 }
@@ -92,7 +94,8 @@ conf_set() { # sleutel waarde
 		CONNECTIONS_PER_USER|CONNECTIONS_PER_ACCOUNT) is_uint "$2" 1 1000 && ok=1;;
 		MAX_CONNECTIONS)      is_uint "$2" 50 5000 && ok=1;;
 		TEMP_FILE_LIMIT)      [[ $2 =~ ^([1-9][0-9]{0,4}(MB|GB)|-1)$ ]] && ok=1;;
-		FOLLOW_DA_UPDATES|PHP_EXTENSIONS|ACCOUNT_BACKUP) [[ $2 =~ ^(yes|no)$ ]] && ok=1;;
+		FOLLOW_DA_UPDATES|PHP_EXTENSIONS|ACCOUNT_BACKUP|ADMINER) [[ $2 =~ ^(yes|no)$ ]] && ok=1;;
+		ADMINER_HOURS)        is_uint "$2" 1 24 && ok=1;;
 		*) die "onbekende instelling: $1";;
 	esac
 	[ $ok -eq 1 ] || die "ongeldige waarde voor $1: $2"

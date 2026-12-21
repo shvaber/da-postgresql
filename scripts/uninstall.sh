@@ -17,6 +17,7 @@ systemctl disable -q --now dapg-worker.path dapg-maintenance.timer 2>/dev/null
 rm -f /etc/systemd/system/dapg-worker.path /etc/systemd/system/dapg-worker.service \
 	/etc/systemd/system/dapg-task@.service /etc/systemd/system/dapg-maintenance.service /etc/systemd/system/dapg-maintenance.timer
 systemctl daemon-reload
+"$home/bin/dapg" adminer remove
 "$home/bin/dapg" cb-hooks remove
 "$home/bin/dapg" package-item remove
 [ "$(readlink /usr/local/bin/dapg 2>/dev/null)" = "$home/bin/dapg" ] && rm -f /usr/local/bin/dapg

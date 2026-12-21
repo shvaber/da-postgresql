@@ -5,7 +5,7 @@ require __DIR__ . '/app.php';
 
 const URL = '/CMD_PLUGINS_ADMIN/dapg/index.html';
 const TASKS = ['install' => 'Installatie', 'update' => 'Update', 'pgvector' => 'Update van pgvector', 'upgrade' => 'Versie-upgrade',
-    'cleanup' => 'Opruimen', 'php' => 'PHP-koppeling', 'apply' => 'Instellingen toepassen', 'remove' => 'Verwijderen van PostgreSQL'];
+    'cleanup' => 'Opruimen', 'php' => 'PHP-koppeling', 'adminer' => 'Installatie van Adminer', 'apply' => 'Instellingen toepassen', 'remove' => 'Verwijderen van PostgreSQL'];
 
 echo css(), '<div class="dapg"><h1>PostgreSQL</h1>';
 echo cards(main()), '</div>';
@@ -33,7 +33,7 @@ function act(array $p): string {
     switch (field($p, 'do')) {
         case 'task':
             $t = field($p, 'task');
-            return in_array($t, ['update', 'php', 'cleanup'], true) ? $start($t) : message('bad', 'Onbekende taak.');
+            return in_array($t, ['update', 'php', 'adminer', 'cleanup'], true) ? $start($t) : message('bad', 'Onbekende taak.');
         case 'major': return $set('PG_MAJOR', field($p, 'major')) ?? $start('upgrade');
         case 'check': return $set('PG_MAJOR', field($p, 'major')) ?? '';
         case 'activate':
@@ -88,7 +88,9 @@ function page(array $s, string $key): string {
         . '<dt>pgvector</dt><dd>' . h($s['vector'] ?: $s['vector_package']) . '</dd>'
         . '<dt>Bereikbaar op</dt><dd><code>127.0.0.1:' . h($s['port']) . '</code>, alleen vanaf deze server</dd>'
         . '<dt>Dienst</dt><dd><code>' . h($s['service']) . '</code></dd><dt>Data</dt><dd><code>' . h($s['data']) . '</code></dd>'
-        . '<dt>PHP-koppeling</dt><dd>' . h($php) . '</dd></dl>';
+        . '<dt>PHP-koppeling</dt><dd>' . h($php) . '</dd>'
+        . '<dt>Adminer</dt><dd>' . ($s['adminer'] !== '' ? h($s['adminer']) . ' op <code>' . h($s['adminer_url']) . '</code>; klanten openen het met één klik vanuit hun pagina PostgreSQL'
+            : ($s['conf']['ADMINER'] === 'yes' ? 'niet geïnstalleerd' : 'staat uit (ADMINER=no)')) . '</dd></dl>';
 
     $o .= '<h2>Versies</h2>';
     if ($s['pg_offered'] === '' || $s['vector_offered'] === '') $o .= '<p>Of er updates zijn, is nog niet bekend.</p>';
@@ -97,6 +99,8 @@ function page(array $s, string $key): string {
     if (!$busy) {
         $o .= '<div class="dapg-row">' . form(URL, $key, ['do' => 'task', 'task' => 'update']) . '<button' . ($up ? '' : ' class="q"') . '>' . ($up ? 'Nu bijwerken' : 'Controleren en bijwerken') . '</button></form>';
         if ($s['php'] !== 'ok') $o .= form(URL, $key, ['do' => 'task', 'task' => 'php']) . '<button class="q">PHP-koppeling bouwen</button></form>';
+        if ($s['conf']['ADMINER'] === 'yes' && $s['adminer'] !== $s['adminer_latest'])
+            $o .= form(URL, $key, ['do' => 'task', 'task' => 'adminer']) . '<button class="q">' . ($s['adminer'] === '' ? 'Adminer installeren' : 'Adminer bijwerken') . '</button></form>';
         $o .= '</div>';
         $higher = array_filter($s['supported'], static function ($v) use ($s) { return $v['major'] > (int)$s['major']; });
         if ($s['old_major'] !== '') {

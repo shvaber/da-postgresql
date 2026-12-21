@@ -338,6 +338,7 @@ checks_server() { # hoofdversie
 	elif [ -z "$(php_missing)" ]; then check ok PHP-koppeling "al aanwezig: pgsql en pdo_pgsql"
 	elif [ -d "$CB_DIR" ]; then check ok PHP-koppeling "CustomBuild voegt pgsql en pdo_pgsql toe aan elke PHP-versie"
 	else check let PHP-koppeling "CustomBuild niet gevonden; PostgreSQL werkt wel, maar de PHP-extensies pgsql en pdo_pgsql voeg je zelf toe"; fi
+	adminer_check
 	[ ! -d "$DA_DIR/plugins/postgresql" ] ||
 		check let "Oude plugin" "de plugin postgresql blijft werken; zijn databases gaan niet vanzelf over (wel met export en import)"
 	return 0
@@ -515,6 +516,7 @@ server_install() {
 	refresh_versions
 	say "PostgreSQL $(running_version) met pgvector $(vector_version) draait op poort $port."
 	php_extensions || warn "PostgreSQL werkt, maar de PHP-koppeling is niet gelukt. Opnieuw proberen: dapg php-extensions"
+	adminer_install || warn "PostgreSQL werkt, maar Adminer is niet geïnstalleerd. Opnieuw proberen: dapg adminer"
 	return 0
 }
 
@@ -929,6 +931,7 @@ remove_software() {
 	local v
 	step "PostgreSQL stoppen en de data verwijderen"
 	log "verwijderen van PostgreSQL gestart; export in $(state REMOVE_EXPORT)"
+	adminer_remove
 	for v in $(state MAJOR) $(state OLD_MAJOR); do
 		layout "$v"
 		systemctl disable -q --now "$L_SERVICE" 2>/dev/null
@@ -1026,6 +1029,35 @@ php_missing() {
 		m=$("$b" -m 2>/dev/null)
 		grep -qx pgsql <<< "$m" && grep -qx pdo_pgsql <<< "$m" || { b=${b%/bin/php}; printf '%s ' "${b##*/}"; }
 	done
+}
+
+# Alleen lezen: per PHP-versie of de extensies laden, op de opdrachtregel en in
+# PHP-FPM, en of PHP PostgreSQL op onze poort bereikt. Een geweigerd wachtwoord
+# voor een niet-bestaande gebruiker betekent: stuurprogramma en verbinding werken.
+php_check() {
+	local b d v m fpm out port rc=0
+	port=$(state PORT)
+	for b in /usr/local/php[0-9][0-9]/bin/php; do
+		[ -x "$b" ] || continue
+		d=${b%/bin/php}; v=${d##*/php}
+		m=$("$b" -m 2>/dev/null)
+		printf 'PHP %s.%s (%s)\n' "${v:0:1}" "${v:1}" "$d"
+		printf '  pgsql: %s, pdo_pgsql: %s\n' "$(grep -qx pgsql <<< "$m" && echo ja || echo nee)" "$(grep -qx pdo_pgsql <<< "$m" && echo ja || echo nee)"
+		fpm=$(ls "$d"/sbin/php-fpm* 2>/dev/null | head -n 1)
+		if [ -n "$fpm" ]; then
+			m=$("$fpm" -m 2>/dev/null)
+			printf '  in PHP-FPM: pgsql %s, pdo_pgsql %s\n' "$(grep -qx pgsql <<< "$m" && echo ja || echo nee)" "$(grep -qx pdo_pgsql <<< "$m" && echo ja || echo nee)"
+		fi
+		[ -n "$port" ] || continue
+		out=$("$b" -r 'try { new PDO("pgsql:host=127.0.0.1;port=" . $argv[1] . ";dbname=postgres;connect_timeout=5", "dapg_php_check", "x"); echo "verbonden"; }
+			catch (Throwable $e) { echo $e->getMessage(); }' "$port" 2>&1 | tr '\n' ' ')
+		case $out in
+			*"password authentication failed"*) printf '  verbinding met 127.0.0.1:%s: werkt\n' "$port";;
+			*) printf '  verbinding met 127.0.0.1:%s: %s\n' "$port" "${out:0:300}"; rc=1;;
+		esac
+	done
+	printf 'PHP voor webapps (Adminer): %s\n' "$(sed -n 's/^php1_release=//p' "$CB_DIR/options.conf" 2>/dev/null)"
+	return $rc
 }
 
 cb_run() { # wacht als CustomBuild zelf bezig is (exitcode 199)

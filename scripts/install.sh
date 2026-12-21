@@ -20,7 +20,7 @@ home=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd) || exit 1
 chown -R diradmin:diradmin "$home" || exit 1
 chown -R root:root "$home/bin" "$home/lib" "$home/hooks" "$home/scripts" "$home/web" "$home/keys" "$home/admin" "$home/user" "$home/systemd"
 chmod -R u=rwX,go=rX "$home"
-chmod 0755 "$home"/bin/dapg "$home"/hooks/*.sh "$home"/scripts/*.sh "$home"/admin/index.html "$home"/user/index.html
+chmod 0755 "$home"/bin/dapg "$home"/hooks/*.sh "$home"/scripts/*.sh "$home"/admin/index.html "$home"/user/index.html "$home"/user/adminer.raw
 
 "$home/bin/dapg" preflight plugin > /tmp/dapg-preflight.$$ 2>&1 || {
 	cat /tmp/dapg-preflight.$$; rm -f /tmp/dapg-preflight.$$
@@ -52,6 +52,8 @@ systemctl enable -q --now dapg-worker.path dapg-maintenance.timer || exit 1
 
 if grep -q '^MAJOR=' /var/lib/dapg/server.state 2>/dev/null; then
 	echo "PostgreSQL is al actief en blijft ongewijzigd."
+	# Nieuw in deze versie van de plugin, of een nieuwere Adminer.
+	"$home/bin/dapg" adminer || echo "LET OP: Adminer is niet bijgewerkt; dat probeert het dagelijks onderhoud opnieuw (of: dapg adminer)."
 else
 	echo "De plugin is geïnstalleerd. PostgreSQL zelf nog niet; eerst de controle:"
 	echo

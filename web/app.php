@@ -30,6 +30,13 @@ function dapg_json(array $args): ?array {
     return is_array($d) ? $d : null;
 }
 
+/** Het ingelogde account, zoals DirectAdmin het doorgeeft; leeg als het niet klopt. */
+function account(): string {
+    $c = array_unique(array_diff([env('USER'), env('USERNAME')], ['', 'dapg', 'root', 'diradmin', 'nobody']));
+    $a = count($c) === 1 ? (string)reset($c) : '';
+    return preg_match('/^[a-z][a-z0-9_-]{0,31}$/D', $a) && is_file("/var/lib/dapg/accounts/$a") ? $a : '';
+}
+
 function query(): array { parse_str(env('QUERY_STRING'), $a); return $a; }
 function is_post(): bool { return strtoupper(env('REQUEST_METHOD')) === 'POST'; }
 function post(): array { if (!is_post()) return []; parse_str(env('POST'), $a); return $a; }

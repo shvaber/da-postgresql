@@ -56,7 +56,8 @@ account_record() { # account waarde
 # vraag, dan is het antwoord onbekend en geen nul.
 account_content() {
 	broker postgres -v acct="acct.$1" <<-'SQL'
-	SELECT count(*) FROM pg_auth_members m JOIN pg_roles a ON a.oid = m.member WHERE a.rolname = :'acct'
+	SELECT count(*) FROM pg_auth_members m JOIN pg_roles a ON a.oid = m.member JOIN pg_roles r ON r.oid = m.roleid
+	WHERE a.rolname = :'acct' AND left(r.rolname, 4) <> 'sso.'
 	SQL
 }
 
@@ -134,7 +135,7 @@ user_belongs() { # account gebruiker
 	[ "$(broker postgres -v acct="acct.$1" -v u="$2" <<-'SQL'
 		SELECT count(DISTINCT r.oid) FROM pg_roles r JOIN pg_auth_members m ON m.roleid = r.oid
 		JOIN pg_roles a ON a.oid = m.member
-		WHERE a.rolname = :'acct' AND r.rolname = :'u' AND left(r.rolname, 4) <> 'own.'
+		WHERE a.rolname = :'acct' AND r.rolname = :'u' AND position('.' IN r.rolname) = 0
 		SQL
 	)" = 1 ]
 }
@@ -152,7 +153,7 @@ list_users() {
 	broker postgres -v acct="acct.$1" <<-'SQL'
 	SELECT DISTINCT r.rolname FROM pg_roles r JOIN pg_auth_members m ON m.roleid = r.oid
 	JOIN pg_roles a ON a.oid = m.member
-	WHERE a.rolname = :'acct' AND left(r.rolname, 4) <> 'own.' ORDER BY 1
+	WHERE a.rolname = :'acct' AND position('.' IN r.rolname) = 0 ORDER BY 1
 	SQL
 }
 db_users() { # inloggebruikers met toegang tot een database
@@ -167,17 +168,19 @@ account_info() { # JSON voor de klantpagina
 	account_suspended "$a" && susp=true
 	# Van een eerdere houder van deze naam tonen we niets, ook geen namen.
 	if account_held "$a"; then held=true; a=" "; fi
-	broker postgres -v acct="acct.$a" -v lim="$(account_limit "$1")" -v port="$(state PORT)" -v susp="$susp" -v held="$held" <<-'SQL'
+	local adm=false; [ -n "$(state ADMINER_URL)" ] && adm=true
+	broker postgres -v acct="acct.$a" -v lim="$(account_limit "$1")" -v port="$(state PORT)" -v susp="$susp" -v held="$held" \
+		-v adm="$adm" -v hours="$(conf ADMINER_HOURS)" <<-'SQL'
 	WITH mine AS (
 		SELECT m.roleid FROM pg_auth_members m JOIN pg_roles a ON a.oid = m.member WHERE a.rolname = :'acct'
 	), dbs AS (
 		SELECT d.oid, d.datname, d.datdba, pg_database_size(d.oid) AS size FROM pg_database d WHERE d.datdba IN (SELECT roleid FROM mine) AND position('.' IN d.datname) = 0
 	), usr AS (
-		SELECT r.oid, r.rolname FROM pg_roles r WHERE r.oid IN (SELECT roleid FROM mine) AND left(r.rolname, 4) <> 'own.'
+		SELECT r.oid, r.rolname FROM pg_roles r WHERE r.oid IN (SELECT roleid FROM mine) AND position('.' IN r.rolname) = 0
 	)
 	SELECT json_build_object(
 		'limit', :'lim', 'suspended', :'susp'::boolean, 'held', :'held'::boolean, 'port', :'port'::int,
-		'version', current_setting('server_version'),
+		'version', current_setting('server_version'), 'adminer', :'adm'::boolean, 'adminer_hours', :'hours'::int,
 		'databases', coalesce((SELECT json_agg(json_build_object('name', datname, 'size', size,
 			'users', coalesce((SELECT json_agg(DISTINCT u.rolname) FROM usr u JOIN pg_auth_members g
 				ON g.member = u.oid AND g.roleid = dbs.datdba), '[]'::json)) ORDER BY datname) FROM dbs), '[]'::json),
@@ -288,7 +291,7 @@ connections_sync() { # [account]
 	WITH u AS (
 		SELECT DISTINCT a.oid AS acct, r.oid, r.rolname, r.rolconnlimit FROM pg_roles a
 		JOIN pg_auth_members m ON m.member = a.oid JOIN pg_roles r ON r.oid = m.roleid
-		WHERE left(a.rolname, 5) = 'acct.' AND (:'acct' = '' OR a.rolname = :'acct') AND left(r.rolname, 4) <> 'own.'
+		WHERE left(a.rolname, 5) = 'acct.' AND (:'acct' = '' OR a.rolname = :'acct') AND position('.' IN r.rolname) = 0
 	), w AS (SELECT *, greatest(1, least(:per, :tot / count(*) OVER (PARTITION BY acct)))::int AS want FROM u)
 	SELECT format('ALTER ROLE %I CONNECTION LIMIT %s', rolname, want) FROM w WHERE rolconnlimit <> want \gexec
 	SQL

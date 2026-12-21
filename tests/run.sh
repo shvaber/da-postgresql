@@ -77,6 +77,8 @@ if [ -f /etc/yum.repos.d/dapg.repo ]; then
 	dapg maintain; t "ook nadat het pakket opnieuw is geplaatst" "" "$(ldconfig -p | grep -E 'libpq\.so' | grep pgsql-)"
 fi
 
+has "php-check toont elke PHP-versie" "PHP 8.3 (/usr/local/php83)" "$(dapg php-check 2>&1)"
+
 section "scheiding tussen klanten"
 dapg db-create janine janine_crm; echo $PW2 | dapg user-create janine janine_crm; dapg grant janine janine_crm janine_crm
 no "jan ziet niets van janine" janine "$(dapg account-info jan)"
@@ -168,11 +170,92 @@ has "instellingen opslaan" "opgeslagen" "$(page admin admin "" "key=$(key admin 
 t  "instelling actief" "3" "$(sed -n 's/^DEFAULT_LIMIT=//p' /etc/dapg/dapg.conf)"
 has "ongeldige instelling geweigerd" "ongeldige waarde" "$(page admin admin "" "key=$(key admin admin)&do=settings&DEFAULT_LIMIT=veel&CONNECTIONS_PER_USER=15" | tr 'O' 'o')"
 
+section "Adminer"
+st()  { sed -n "s/^$1=//p" /var/lib/dapg/server.state; }
+sso() { (cd / && runuser -u dapg -- $P/bin/dapg sso "$@" 2>&1); }
+jv()  { php -r 'echo json_decode($argv[1], true)[$argv[2]] ?? "";' "$1" "$2"; }
+t  "geïnstalleerd met de activering" "6.3.3" "$(st ADMINER)"
+t  "in de webmap alleen het startbestand" "index.php" "$(ls /var/www/html/dapg-adminer)"
+t  "Adminer zelf ongewijzigd, buiten de webmap" "3ee6992bb46e04472c8f1d6e9282791a753b9db5c01182145fc763720795b24b" "$(sha256sum < /var/lib/dapg/adminer/adminer.php | cut -d' ' -f1)"
+t  "regels met de juiste poort" 1 "$(grep -c "'127.0.0.1:$(port)'" /var/lib/dapg/adminer/adminer-plugins.php)"
+t  "in webapps.list, eigen regel van de beheerder blijft" "eigenapp=eigenapp|dapg-adminer=dapg-adminer" "$(paste -sd'|' $DA/custombuild/custom/webapps.list)"
+t  "webserver één keer bijgewerkt via CustomBuild" "eigenapp=eigenapp|dapg-adminer=dapg-adminer" "$(cat /root/rewrite_confs.log)"
+t  "adres op de hostnaam" "https://test.local/dapg-adminer/" "$(st ADMINER_URL)"
+has "status noemt Adminer" "Adminer    : 6.3.3" "$(dapg status)"
+t  "nog een keer installeren verandert niets" "0|1" "$(rc x dapg adminer)|$(grep -c . /root/rewrite_confs.log)"
+
+j=$(sso jan jan_shop); spw=$(jv "$j" password)
+t  "tijdelijke login" "sso.jan|jan_shop|32" "$(jv "$j" user)|$(jv "$j" db)|${#spw}"
+t  "werkt als eigenaar van de database" "own.jan_shop|sso.jan" "$(sql sso.jan "$spw" jan_shop 'select current_user, session_user')"
+t  "ook in de andere databases van jan" "own.jan_wiki" "$(sql sso.jan "$spw" jan_wiki 'select current_user')"
+has "niet bij janine" "permission denied" "$(sql sso.jan "$spw" janine_crm 'select 1')"
+has "niet bij het sjabloon" "permission denied" "$(sql sso.jan "$spw" dapg_template 'select 1')"
+has "in postgres alleen kijken" "permission denied" "$(sql sso.jan "$spw" postgres 'create table x(i int)')"
+has "kan zijn geldigheid niet verlengen" "permission denied" "$(sql sso.jan "$spw" jan_shop "alter role \"sso.jan\" valid until 'infinity'")"
+t  "geldig voor 4 uur, 3 verbindingen" "t|3" "$(adm -c "select rolvaliduntil between now() + interval '239 minutes' and now() + interval '241 minutes', rolconnlimit from pg_roles where rolname = 'sso.jan'")"
+t  "geen gewone gebruiker op de klantpagina" "" "$(cd / && runuser -u dapg -- $P/bin/dapg account-info jan | grep -o 'sso\.jan')"
+t  "telt niet mee bij de verbindingen van jan" "15" "$(dapg maintain >/dev/null 2>&1; adm -c "select rolconnlimit from pg_roles where rolname = 'jan_web'")"
+has "andermans database geweigerd" "bestaat niet binnen dit account" "$(sso jan janine_crm)"
+has "zonder database: uitleg" "maak eerst een database aan" "$(sso admin)"
+has "alleen voor de klantpagina en root" "geen toegang" "$(cd / && runuser -u jan -- $P/bin/dapg sso jan 2>&1)"
+j2=$(sso jan); spw2=$(jv "$j2" password)
+has "nieuwe klik: vorig wachtwoord vervalt" "password authentication failed" "$(sql sso.jan "$spw" jan_shop 'select 1')"
+t  "nieuwe werkt, eerste database als standaard" "1|jan_shop" "$(sql sso.jan "$spw2" jan_shop 'select 1')|$(jv "$j2" db)"
+
+# De knop in DirectAdmin: RAW-modus, het script maakt het hele antwoord.
+raw() { (cd / && runuser -u dapg -- env -i PATH=/usr/bin:/bin USER=jan USERNAME=jan SESSION_ID=s1 QUERY_STRING= REQUEST_METHOD=POST POST="$1" $P/user/adminer.raw 2>&1); }
+has "knop op de klantpagina" "adminer.raw" "$(page user jan "")"
+has "knop op de databasepagina" 'name="db" value="jan_wiki"' "$(page user jan "db=jan_wiki")"
+r=$(raw "key=$(key user jan)&db=jan_wiki")
+t  "antwoord begint met de statusregel" "HTTP/1.1 200 OK" "$(head -1 <<< "$r")"
+has "formulier naar Adminer" 'action="https://test.local/dapg-adminer/"' "$r"
+has "met de tijdelijke login" 'name="auth[username]" value="sso.jan"' "$r"
+has "voor de gekozen database" 'name="auth[db]" value="jan_wiki"' "$r"
+has "formulier mag alleen daarheen" "form-action https://test.local;" "$r"
+has "niet bewaard door de browser" "Cache-Control: no-store" "$r"
+has "zonder kenmerk geweigerd" "verlopen" "$(raw "db=jan_wiki")"
+has "kenmerk van een ander account geweigerd" "verlopen" "$(raw "key=$(key user janine)")"
+has "knop draagt het kenmerk ook in het adres" "adminer.raw?key=" "$(page user jan "")"
+r=$(cd / && runuser -u dapg -- env -i PATH=/usr/bin:/bin USER=jan USERNAME=jan SESSION_ID=s1 QUERY_STRING="key=$(key user jan)&db=jan_wiki" REQUEST_METHOD=GET $P/user/adminer.raw 2>&1)
+has "werkt ook zonder formuliergegevens" 'name="auth[username]" value="sso.jan"' "$r"
+spw3=$(grep -o 'name="auth\[password\]" value="[A-Za-z0-9]*"' <<< "$r" | grep -oE '[A-Za-z0-9]{32}')
+
+# Adminer zelf, met PHP als de gebruiker webapps, zoals de webapps van CustomBuild.
+(cd / && runuser -u webapps -- php -d session.save_path=/var/www/tmp -d upload_tmp_dir=/var/www/tmp -d display_errors=0 \
+	-d log_errors=1 -d error_log=/var/www/tmp/php-fouten.log -S 127.0.0.1:8099 -t /var/www/html > /dev/null 2>&1 &)
+for _ in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:8099/ && break; sleep 0.2; done
+A=http://127.0.0.1:8099/dapg-adminer/; c=/root/adminer.jar; rm -f $c
+web() { curl -s -i -c $c -b $c "$@" 2>&1; }
+has "loginpagina verwijst naar DirectAdmin" "Open Adminer vanuit DirectAdmin" "$(web "$A")"
+r=$(web --data-urlencode 'auth[driver]=pgsql' --data-urlencode 'auth[server]=' --data-urlencode 'auth[username]=sso.jan' --data-urlencode "auth[password]=$spw3" --data-urlencode 'auth[db]=jan_wiki' "$A")
+loc=$(grep -i '^location:' <<< "$r" | tr -d '\r' | sed 's/^[^:]*: *//')
+has "inloggen met de knop lukt" "username=sso.jan" "$loc"
+case $loc in http*) ;; /*) loc=http://127.0.0.1:8099$loc;; *) loc=$A${loc#./};; esac
+r=$(web "$loc"); has "database open in Adminer" "jan_wiki" "$r"; no "geen PHP-fouten" "Fatal error" "$r"
+r=$(web "${A}?pgsql=&username=sso.jan")
+has "eigen databases in de lijst" "jan_shop" "$r"; no "geen databases van anderen" "janine_crm" "$r"; no "postgres niet in de lijst" ">postgres<" "$r"
+q="${A}?pgsql=&username=sso.jan&db=jan_shop&ns=public&sql="; tok=$(web "$q" | grep -oE "name=.token. value=.[^'\"]+" | head -1 | sed -E "s/.*value=.//")
+has "SQL draait als eigenaar van de database" "own.jan_shop" "$(web "$q" --data-urlencode "query=select current_user" --data-urlencode "token=$tok")"
+has "SQLite geweigerd (bestanden op de server)" "403" "$(curl -s -i "${A}?sqlite=&username=x&db=/etc/passwd" | head -1)"
+has "MySQL geweigerd (andere servers)" "403" "$(curl -s -i "${A}?server=127.0.0.1&username=root" | head -1)"
+r=$(curl -s -i -c /root/b.jar -b /root/b.jar --data-urlencode 'auth[driver]=pgsql' --data-urlencode 'auth[username]=jan_web' --data-urlencode "auth[password]=$PW1" --data-urlencode 'auth[db]=jan_shop' "$A")
+no "gewone gebruiker kan hier niet in" "username=jan_web" "$r"; has "en ziet de uitleg" "Open Adminer vanuit DirectAdmin" "$r"
+r=$(curl -s -i -c /root/b.jar -b /root/b.jar --data-urlencode 'auth[driver]=pgsql' --data-urlencode 'auth[server]=10.0.0.1:5432' --data-urlencode 'auth[username]=sso.jan' --data-urlencode "auth[password]=$spw3" --data-urlencode 'auth[db]=jan_wiki' "$A")
+has "eigen server opgeven helpt niet" "pgsql=&username=sso.jan" "$r"
+no "geen PHP-fouten in Adminer" "Fatal" "$(cat /var/www/tmp/php-fouten.log 2>/dev/null)"
+sql sso.jan "$spw3" jan_shop 'reset role; create table van_adminer(i int)' >/dev/null
+
 section "gebeurtenissen in DirectAdmin"
 sed -i 's/^postgresql=.*/postgresql=7/' $DA/data/users/jan/user.conf; hook user_modify_post username=jan; t "pakketwijziging" "7" "$(sed -n 's/^limit=//p' /var/lib/dapg/accounts/jan)"
 hook user_suspend_post username=jan; has "geblokkeerd: geen inlog" "not permitted to log in" "$(sql jan_web $PW1 jan_shop 'select 1')"
+has "geblokkeerd: ook Adminer niet" "not permitted to log in" "$(sql sso.jan "$spw3" jan_shop 'select 1')"
+has "geblokkeerd: geen nieuwe login" "geblokkeerd" "$(sso jan)"
 has "geblokkeerd: pagina" "geblokkeerd" "$(page user jan "")"
 hook user_activate_post username=jan; t "gedeblokkeerd: werkt weer" "1" "$(sql jan_web $PW1 jan_shop 'select 1')"
+adm -c "alter role \"sso.jan\" valid until '2000-01-01'" >/dev/null; dapg maintain >/dev/null 2>&1
+t  "verlopen Adminer-login opgeruimd" "0" "$(adm -c "select count(*) from pg_roles where rolname = 'sso.jan'")"
+t  "wat die login maakte, hoort nu bij de database" "own.jan_shop" "$(sql jan_web $PW1 jan_shop "select tableowner from pg_tables where tablename = 'van_adminer'")"
+t  "geen melding voor de beheerder" "" "$(cat /var/lib/dapg/alerts 2>/dev/null)"
 backup() { # account map-met-bestand
 	local d=/home/tmp/admin.$$; mkdir -p "$d/$1/backup" "$2"; cp $DA/data/users/$1/user.conf "$d/$1/backup/"; chown -R "$1:" "$d/$1"
 	hook user_backup_compress_pre username=$1 reseller=admin file="$2/user.admin.$1.tar.gz"
@@ -197,7 +280,9 @@ hook user_backup_compress_pre username=jan file=/home/admin/leeg/user.admin.jan.
 t  "werkmap van een andere klant wordt niet gebruikt" "" "$(ls $w/jan/backup/postgresql 2>/dev/null)"
 has "en dat wordt gemeld" "werkmap van DirectAdmin is niet gevonden" "$(cat /var/lib/dapg/alerts)"; dapg alerts-clear; rm -rf "$w"
 # Volledig verwijderen en terugzetten.
+sso jan >/dev/null
 hook user_destroy_post username=jan; rm -rf $DA/data/users/jan
+t  "account weg: Adminer-login ook" "0" "$(adm -c "select count(*) from pg_roles where rolname = 'sso.jan'")"
 t  "verwijderd account laat niets achter" "0" "$(cd / && runuser -u postgres -- "$(bin)/psql" -X -qAt -p "$(port)" -c "select (select count(*) from pg_database where datname like 'jan\_%') + (select count(*) from pg_roles where rolname ~ '^((acct|own)\.)?jan(_|$)')")"
 t  "database van janine staat er nog" "1" "$(sql janine_crm $PW2 janine_crm 'select 1')"
 has "eigen hook van de beheerder liep ook" "eigen hook jan" "$(cat /root/eigen-hooks.log)"
@@ -319,12 +404,14 @@ t  "echte plugin blijft compleet" "dapg-maintenance.timer|$P/bin/dapg|yes" "$(ls
 t  "en blijft draaien" "active" "$(systemctl is-active dapg-maintenance.timer)"
 t  "verwijderen" 0 "$(rc x $P/scripts/uninstall.sh)"
 t  "niets van dapg in CustomBuild" "" "$(find $DA/custombuild/custom -name 'dapg*')"
+t  "Adminer weg, eigen webapp van de beheerder blijft" "eigenapp=eigenapp||" "$(paste -sd'|' $DA/custombuild/custom/webapps.list)|$(ls -d /var/www/html/dapg-adminer /var/lib/dapg/adminer 2>/dev/null)|$(adm -c "select rolname from pg_roles where rolname like '%adminer%' or rolname like 'sso.%'")"
 t  "eigen hook van de beheerder blijft" "$DA/custombuild/custom/hooks/updates/post/eigen.sh" "$(find $DA/custombuild/custom/hooks -type f)"
 t  "pakketvelden als vanouds" 'homedir=type=listbox&string=Schijf&default=/home' "$(cat $DA/data/admin/custom_package_items.conf)"
 t  "geen systemd-onderdelen over" "" "$(ls /etc/systemd/system | grep dapg)"
 t  "databases draaien door" "1" "$(sql jan_web $PW1 jan_shop 'select 1')"
 has "opnieuw installeren pakt alles op" "blijft ongewijzigd" "$($P/scripts/install.sh 2>&1)"
 has "klantpagina werkt weer" "jan_shop" "$(page user jan "")"
+t  "Adminer is er ook weer" "6.3.3|index.php" "$(st ADMINER)|$(ls /var/www/html/dapg-adminer)"
 
 section "PostgreSQL volledig verwijderen"
 stv() { sed -n "s/^$1=//p" /var/lib/dapg/server.state 2>/dev/null; }
@@ -363,6 +450,7 @@ t  "export alleen voor root" "700|root" "$(stat -c '%a|%U' "$dir")"
 has "inhoudsopgave per account" "$(printf 'jan_shop\tjan\tjan_shop.dump')" "$(cat "$dir/inhoud.txt")"
 t  "export is een echte dump" PGDMP "$(head -c 5 "$dir/jan_shop.dump")"
 has "databasegebruikers gaan mee" "ROLE jan_web" "$(cat "$dir/rollen.sql")"
+t  "Adminer ook weg" "eigenapp=eigenapp|" "$(paste -sd'|' $DA/custombuild/custom/webapps.list)|$(ls -d /var/www/html/dapg-adminer /var/lib/dapg/adminer 2>/dev/null)"
 t  "dienst en data weg" "|" "$(systemctl is-enabled "$svc" 2>/dev/null | grep -x enabled)|$(ls -d "$data" 2>/dev/null)"
 t  "pakketten van beide versies weg" "" "$(inst $(pkgs $prev) $(pkgs $maj))"
 t  "geen resten van de clusters" "" "$(ls -d /etc/postgresql/$prev/dapg /etc/postgresql/$maj/dapg /var/lib/postgresql/$maj/dapg /var/lib/pgsql/$maj/data 2>/dev/null)"

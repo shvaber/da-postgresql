@@ -5,7 +5,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 self=$(readlink -f "${BASH_SOURCE[0]}")
 DAPG_HOME=${self%/bin/*}
-for part in common server db transfer jobs; do
+for part in common server db transfer jobs adminer; do
 	# shellcheck source=/dev/null
 	. "$DAPG_HOME/lib/$part.sh" || exit 1
 done
@@ -23,6 +23,8 @@ usage() {
 	  dapg upgrade                   overzetten naar de gekozen hoofdversie
 	  dapg upgrade-cleanup           data van de vorige hoofdversie verwijderen
 	  dapg php-extensions            pgsql en pdo_pgsql bouwen via CustomBuild
+	  dapg php-check                 per PHP-versie: extensies geladen en verbinding, verandert niets
+	  dapg adminer [remove]          Adminer (beheer in de browser) installeren of verwijderen
 	  dapg set <instelling> <waarde> andere instelling wijzigen
 	  dapg apply                     instellingen toepassen (herstart PostgreSQL)
 	  dapg remove-server             PostgreSQL met alle databases verwijderen, na een export
@@ -40,6 +42,7 @@ usage() {
 	  dapg grant|revoke <account> <gebruiker> <database>
 	  dapg ext-list <account> <database>
 	  dapg ext-enable <account> <database> <extensie>
+	  dapg sso <account> [database]  tijdelijke login voor Adminer (zoals de knop in DirectAdmin)
 	  dapg account-restore <account> <back-upbestand>   alleen PostgreSQL terugzetten (root)
 	  dapg account-release <account> oude databases toewijzen aan een nieuw account (root)
 	  dapg account-purge <account>   databases van een verdwenen account verwijderen (root)
@@ -53,7 +56,7 @@ cmd=${1:-help}; [ $# -gt 0 ] && shift
 
 # Opdrachten voor één account: mogen als root en als de gebruiker van de klantpagina.
 case $cmd in
-	account-info|db-create|db-drop|user-create|user-password|user-drop|grant|revoke|ext-list|ext-enable|job-submit|jobs|files)
+	account-info|db-create|db-drop|user-create|user-password|user-drop|grant|revoke|ext-list|ext-enable|job-submit|jobs|files|sso)
 		[ "$(id -u)" -eq 0 ] || [ "$(id -un)" = "$DAPG_USER" ] || die "geen toegang"
 		need_args $# 1; need_installed; need_account "$1"
 		case $cmd in
@@ -70,6 +73,7 @@ case $cmd in
 			ext-list)      need_args $# 2; ext_list "$1" "$2";;
 			ext-enable)    need_args $# 3; ext_enable "$1" "$2" "$3";;
 			job-submit)    need_args $# 2; job_submit "$@";;
+			sso)           sso_open "$1" "${2:-}";;
 		esac
 		exit;;
 esac
@@ -93,6 +97,9 @@ case $cmd in
 	upgrade)         server_upgrade;;
 	upgrade-cleanup) upgrade_cleanup;;
 	php-extensions)  php_extensions;;
+	php-check)       php_check;;
+	adminer)         detect_os; ! is_installed || layout "$(state MAJOR)"
+		case ${1:-install} in install) need_installed; adminer_install;; remove) adminer_remove;; *) usage >&2; exit 64;; esac;;
 	apply)           server_apply;;
 	remove-server)   case ${1:-} in --confirm) server_remove;; --cancel) remove_cancel;; *) remove_summary; exit 1;; esac;;
 	set)             need_args $# 2; detect_os; conf_set "$1" "$2"; say "$1=$(conf "$1")"

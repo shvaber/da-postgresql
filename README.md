@@ -20,6 +20,7 @@ je via CustomBuild of de beheerpagina.
 - Databases en gebruikers aanmaken, wachtwoorden vernieuwen, toegang regelen.
 - pgvector staat in elke database klaar; andere veilige extensies zijn aan te zetten.
 - Export en import via de map `pgsql_backups` in de homedir.
+- **Openen in Adminer**: tabellen en gegevens beheren in de browser, zoals phpMyAdmin. Met één klik ingelogd, zonder wachtwoord.
 
 **DirectAdmin zelf**
 
@@ -30,7 +31,7 @@ je via CustomBuild of de beheerpagina.
 
 - AlmaLinux of Rocky Linux 8, 9 of 10, Debian 12 of 13, Ubuntu 22.04 of 24.04. Op versie 8 is PostgreSQL 19 er niet.
 - DirectAdmin 1.689 of nieuwer, met CustomBuild en PHP 7.4 of nieuwer op `/usr/local/bin/php`.
-- 1,5 GB vrije ruimte en uitgaand verkeer naar postgresql.org.
+- 1,5 GB vrije ruimte en uitgaand verkeer naar postgresql.org, en voor Adminer naar github.com.
 
 De rest installeert de plugin zelf. Wat er nog ontbreekt, staat op de checklist van de beheerpagina.
 
@@ -124,6 +125,7 @@ Na een eigen opdracht toont CustomBuild ook altijd zijn hulptekst; de uitkomst s
 | Bestaande PostgreSQL | Blijft draaien met eigen data en poort. De plugin neemt een vrije poort vanaf 5432. |
 | Pakketvelden | Eén regel `postgresql=` in `custom_package_items.conf`, alleen als die er nog niet is. |
 | Netwerk | PostgreSQL luistert alleen op localhost. Er gaat geen poort open in de firewall. |
+| Webapps | Eén regel `dapg-adminer=dapg-adminer` in `custombuild/custom/webapps.list`, daarna `da build rewrite_confs`. Wat er al in die lijst stond, blijft staan. |
 
 Op Debian en Ubuntu worden de gedeelde hulppakketten `postgresql-common` en `libpq5`
 wel bijgewerkt naar de versie van postgresql.org. Draait daar al dezelfde hoofdversie,
@@ -144,6 +146,29 @@ In `/etc/dapg/dapg.conf`, te wijzigen met `dapg set <naam> <waarde>`:
 | `FOLLOW_DA_UPDATES` | yes | Meelopen met `da build updates` |
 | `PHP_EXTENSIONS` | yes | PHP-koppeling bouwen |
 | `ACCOUNT_BACKUP` | yes | Opnemen in de accountback-up |
+| `ADMINER` | yes | Adminer installeren en bijwerken (uitzetten, daarna `dapg adminer remove`) |
+| `ADMINER_HOURS` | 4 | Uren dat een login van Openen in Adminer geldig is (1 tot 24) |
+
+## Adminer
+
+Klanten openen Adminer met **Openen in Adminer** op hun pagina PostgreSQL, net als
+phpMyAdmin voor MySQL. Er opent een nieuw tabblad op
+`https://<hostnaam van de server>/dapg-adminer/` en ze zijn meteen ingelogd.
+
+- De knop maakt een tijdelijke login `sso.<account>` met precies de rechten van de eigen
+  gebruikers van het account. Een volgende klik maakt een nieuw wachtwoord; het vorige
+  vervalt. Na `ADMINER_HOURS` uur kan de login niet meer verbinden en ruimt het dagelijks
+  onderhoud hem op. Wat iemand ermee maakte, gaat dan over naar de database zelf.
+- Adminer laat alleen die tijdelijke logins toe en verbindt alleen met PostgreSQL op
+  deze server. Het inlogformulier is dus niet te gebruiken om wachtwoorden te raden of
+  andere servers en bestanden te benaderen.
+- In `/var/www/html/dapg-adminer` staat alleen een startbestand. Adminer zelf (gecontroleerd
+  op de vaste controlesom) en de toegangsregels staan in `/var/lib/dapg/adminer`.
+- Adminer draait met de PHP van de webapps (de eerste PHP-versie in CustomBuild) en heeft
+  daar `pgsql` of `pdo_pgsql` nodig; dat regelt de PHP-koppeling.
+- Gebruikt CustomBuild een eigen `httpd-alias.conf` of `webapps.conf` uit `custom/`, dan
+  leest het `webapps.list` niet. De checklist meldt dat; zet `/dapg-adminer` dan zelf in
+  dat bestand, op dezelfde manier als phpMyAdmin.
 
 ## Beveiliging
 
@@ -196,7 +221,7 @@ Er zijn twee manieren, met een heel verschillend gevolg.
 
 | Wat | Gevolg |
 | --- | --- |
-| Plugin verwijderen in de Plugin Manager | Haalt de plugin weg uit DirectAdmin, CustomBuild en systemd. PostgreSQL en alle databases blijven draaien. Opnieuw installeren pakt alles weer op. |
+| Plugin verwijderen in de Plugin Manager | Haalt de plugin en Adminer weg uit DirectAdmin, CustomBuild en systemd. PostgreSQL en alle databases blijven draaien. Opnieuw installeren pakt alles weer op. |
 | **PostgreSQL verwijderen** op de beheerpagina | Haalt PostgreSQL, pgvector en alle databases van alle klanten weg, na een export. De plugin blijft, zodat je opnieuw kunt activeren. |
 
 PostgreSQL verwijderen vraagt om het woord `verwijderen` als bevestiging en gaat dan zo:
@@ -228,6 +253,7 @@ klantpagina, zet het `.dump`-bestand in `pgsql_backups` van de klant en kies Imp
 | Waar | Wat |
 | --- | --- |
 | `dapg status` | Versies, poort, dienst |
+| `dapg php-check` | Per PHP-versie: zijn `pgsql` en `pdo_pgsql` geladen (ook in PHP-FPM) en bereikt PHP PostgreSQL |
 | `/var/log/dapg/task.log` | Laatste installatie of upgrade |
 | `/var/log/dapg/dapg.log` | Alles wat de hooks deden |
 | Beheerpagina | Meldingen die aandacht vragen, zoals een mislukte back-up |
@@ -236,7 +262,8 @@ klantpagina, zet het `.dump`-bestand in `pgsql_backups` van de klant en kies Imp
 
 `tests/all.sh` bouwt wegwerpservers in Docker en doorloopt installatie, beheer, scheiding
 tussen klanten, back-up en herstel, upgrade, mislukte installaties, de checklist en
-het verwijderen van de plugin en van PostgreSQL.
+het verwijderen van de plugin en van PostgreSQL. Adminer wordt daarbij echt gedownload
+en via PHP als de gebruiker `webapps` aangesproken, met de knop uit de klantpagina.
 
 ## Herkomst
 

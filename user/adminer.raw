@@ -1,0 +1,2 @@
+#!/usr/local/bin/php -n
+<?php require "/usr/local/directadmin/plugins/dapg/web/adminer.php";
