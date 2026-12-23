@@ -29,12 +29,15 @@ if php -n -r 'exit(function_exists("json_decode") ? 0 : 1);'; then ln -sfn "$(co
 else # CustomBuild bouwt json vast in PHP, deze distributie niet
 	printf '#!/bin/bash\n[ "$1" = -n ] && { shift; exec /usr/bin/php -n -d extension=json "$@"; }\nexec /usr/bin/php "$@"\n' > /usr/local/bin/php; chmod 755 /usr/local/bin/php
 fi
+# -m toont wat er "gebouwd" is; de rest doet de PHP van het systeem.
 mkdir -p /usr/local/php83/bin
 cat > /usr/local/php83/bin/php <<'PHP'
 #!/bin/bash
-[ "${1:-}" = -m ] && { echo Core; cat /root/php-modules 2>/dev/null; }
+[ "${1:-}" = -m ] && { echo Core; cat /root/php-modules 2>/dev/null; exit 0; }
+exec /usr/bin/php "$@"
 PHP
 chmod 755 /usr/local/php83/bin/php
+grep -qs '^php1_release=' $DA/custombuild/options.conf || printf 'php1_release=8.3\nphp1_mode=php-fpm\nphp2_release=no\n' >> $DA/custombuild/options.conf
 
 # Het programma directadmin. "build" draait het echte CustomBuild-script als dat
 # is meegegeven; alleen het compileren van PHP-extensies is nagebootst.
@@ -43,6 +46,8 @@ cat > $DA/directadmin <<'BIN'
 case ${1:-} in
 	version) echo "Version: DirectAdmin v.1.717";;
 	config-get) v=$(sed -n "s/^$2=//p" /usr/local/directadmin/conf/directadmin.conf); [ -z "$v" ] && [ "$2" = plugins_allowed_run_as ] && v=1; echo "$v";;
+	# Het berichtensysteem: vastleggen wat DirectAdmin zou krijgen.
+	taskq) [ ! -e /root/taskq-kapot ] || exit 1; echo "$*" >> /root/taskq.log;;
 	build) shift
 		case ${1:-} in
 			php_pgsql|php_pdo_pgsql) echo "compileren nagebootst: $1"; echo "${1#php_}" >> /root/php-modules; exit 0;;

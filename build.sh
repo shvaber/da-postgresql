@@ -19,3 +19,7 @@ if command -v zip >/dev/null; then
 	COPYFILE_DISABLE=1 zip -q -r -X dist/dapg.zip "${files[@]}" -x '*.DS_Store'
 	echo "dist/dapg.zip (versie $v)"
 fi
+# Hier kijken DirectAdmin en de plugin zelf naar of er een nieuwe versie is
+# (version_url in plugin.conf). Zet dit bestand dus bij elke release erbij.
+printf '%s' "$v" > dist/version.txt
+echo "dist/version.txt (versie $v)"

@@ -5,7 +5,7 @@ require __DIR__ . '/app.php';
 
 const URL = '/CMD_PLUGINS_ADMIN/dapg/index.html';
 const TASKS = ['install' => 'Installatie', 'update' => 'Update', 'pgvector' => 'Update van pgvector', 'upgrade' => 'Versie-upgrade',
-    'cleanup' => 'Opruimen', 'php' => 'PHP-koppeling', 'adminer' => 'Installatie van Adminer', 'apply' => 'Instellingen toepassen', 'remove' => 'Verwijderen van PostgreSQL'];
+    'cleanup' => 'Opruimen', 'php' => 'PHP-koppeling', 'adminer' => 'Installatie van Adminer', 'apply' => 'Instellingen toepassen', 'backup' => 'Serverback-up', 'remove' => 'Verwijderen van PostgreSQL'];
 
 echo css(), '<div class="dapg"><h1>PostgreSQL</h1>';
 echo cards(main()), '</div>';
@@ -33,7 +33,7 @@ function act(array $p): string {
     switch (field($p, 'do')) {
         case 'task':
             $t = field($p, 'task');
-            return in_array($t, ['update', 'php', 'adminer', 'cleanup'], true) ? $start($t) : message('bad', 'Onbekende taak.');
+            return in_array($t, ['update', 'php', 'adminer', 'cleanup', 'apply', 'backup'], true) ? $start($t) : message('bad', 'Onbekende taak.');
         case 'major': return $set('PG_MAJOR', field($p, 'major')) ?? $start('upgrade');
         case 'check': return $set('PG_MAJOR', field($p, 'major')) ?? '';
         case 'activate':
@@ -48,9 +48,13 @@ function act(array $p): string {
             [$rc, , $err] = dapg(['remove-server', '--cancel']);
             return $rc === 0 ? message('good', 'Verwijderen is afgebroken. PostgreSQL blijft en klanten kunnen weer verbinden.') : message('bad', h(reason($err)));
         case 'settings':
-            foreach (['DEFAULT_LIMIT', 'CONNECTIONS_PER_USER', 'CONNECTIONS_PER_ACCOUNT'] as $k) if ($e = $set($k, field($p, $k))) return $e;
-            foreach (['FOLLOW_DA_UPDATES', 'ACCOUNT_BACKUP'] as $k) if ($e = $set($k, field($p, $k) === 'yes' ? 'yes' : 'no')) return $e;
+            foreach (['DEFAULT_LIMIT', 'DEFAULT_SIZE', 'CONNECTIONS_PER_USER', 'CONNECTIONS_PER_ACCOUNT', 'DISK_WARN', 'MEMORY_PERCENT', 'BACKUP_DAYS'] as $k)
+                if ($e = $set($k, field($p, $k))) return $e;
+            foreach (['FOLLOW_DA_UPDATES', 'ACCOUNT_BACKUP', 'NOTIFY', 'BACKUP'] as $k) if ($e = $set($k, field($p, $k) === 'yes' ? 'yes' : 'no')) return $e;
             return message('good', 'De instellingen zijn opgeslagen.');
+        case 'notify':
+            [$rc, , $err] = dapg(['notify', '--test']);
+            return $rc === 0 ? message('good', 'Het testbericht is verstuurd. Kijk bij de berichten in DirectAdmin.') : message('bad', h(reason($err)));
         case 'alerts': dapg(['alerts-clear']); return '';
     }
     return message('bad', 'Onbekende actie.');
@@ -63,6 +67,7 @@ function page(array $s, string $key): string {
         foreach ($s['alerts'] as $a) $o .= '<p>' . h($a['date'] . ': ' . $a['text']) . '</p>';
         $o .= form(URL, $key, ['do' => 'alerts']) . '<button class="q">Gezien</button></form></div>';
     }
+    if ($s['plugin_new'] !== '') $o .= message('info', 'Versie ' . h($s['plugin_new']) . ' van deze plugin is uit; hier draait ' . h($s['plugin']) . '. Bijwerken kan in de Plugin Manager. PostgreSQL en de databases blijven daarbij ongewijzigd.');
     if ($t['name'] !== '' && $t['state'] !== 'klaar') {
         $log = (string)preg_replace('/^\(Reading database \.\.\.( \d+%)?\s*$\R?/m', '', str_replace("\r", "\n", (string)@file_get_contents('/var/log/dapg/task.log')));
         $o .= message($busy ? 'warn' : 'bad', h((TASKS[$t['name']] ?? $t['name']) . ' ' . ($busy ? 'loopt sinds ' . $t['started'] : 'is ' . $t['state'])) . '.')
@@ -83,14 +88,23 @@ function page(array $s, string $key): string {
 
     if (!$s['running'] && !$busy) $o .= message('bad', 'PostgreSQL reageert niet. Bekijk op de server <code>journalctl -u ' . h($s['service']) . '</code>.');
     $up = ($s['pg_offered'] !== '' && $s['pg_offered'] !== $s['pg_package']) || ($s['vector_offered'] !== '' && $s['vector_offered'] !== $s['vector_package']);
-    $php = ['ok' => 'aanwezig in alle PHP-versies', 'mislukt' => 'bouwen mislukt'][$s['php']] ?? 'nog niet gebouwd';
+    $php = ['ok' => 'aanwezig in alle PHP-versies', 'mislukt' => 'bouwen mislukt', 'ontbreekt' => 'ontbreekt in een PHP-versie',
+        'herstart' => 'gebouwd, maar PHP-FPM moet nog opnieuw starten'][$s['php']] ?? 'nog niet gebouwd';
+    $c = $s['conf']; $b = $s['backup'];
+    $disk = $s['disk_used'] === null ? 'onbekend' : (int)$s['disk_used'] . '% gebruikt, ' . size((int)$s['disk_free'] * 1048576) . ' vrij'
+        . (['vol' => '; bijna vol', 'kritiek' => '; zo goed als vol'][$s['disk_state']] ?? '');
     $o .= '<dl><dt>PostgreSQL</dt><dd>' . h($s['version'] ?: $s['pg_package']) . ', beveiligingsupdates tot ' . h(day($s['eol'])) . '</dd>'
         . '<dt>pgvector</dt><dd>' . h($s['vector'] ?: $s['vector_package']) . '</dd>'
         . '<dt>Bereikbaar op</dt><dd><code>127.0.0.1:' . h($s['port']) . '</code>, alleen vanaf deze server</dd>'
         . '<dt>Dienst</dt><dd><code>' . h($s['service']) . '</code></dd><dt>Data</dt><dd><code>' . h($s['data']) . '</code></dd>'
+        . '<dt>Schijf</dt><dd>' . h($disk) . '</dd>'
+        . ($s['memory'] !== '' ? '<dt>Geheugen</dt><dd>' . h($s['memory']) . ' voor buffers</dd>' : '')
         . '<dt>PHP-koppeling</dt><dd>' . h($php) . '</dd>'
         . '<dt>Adminer</dt><dd>' . ($s['adminer'] !== '' ? h($s['adminer']) . ' op <code>' . h($s['adminer_url']) . '</code>; klanten openen het met één klik vanuit hun pagina PostgreSQL'
             : ($s['conf']['ADMINER'] === 'yes' ? 'niet geïnstalleerd' : 'staat uit (ADMINER=no)')) . '</dd></dl>';
+
+    if ($s['apply_pending'] && $s['running'] && !$busy) $o .= '<div class="dapg-msg"><p>Er zijn instellingen die pas gelden nadat PostgreSQL opnieuw is gestart, zoals de verdeling van het geheugen. Websites zijn dan een paar seconden zonder database.</p>'
+        . form(URL, $key, ['do' => 'task', 'task' => 'apply']) . '<button class="q">Toepassen en herstarten</button></form></div>';
 
     $o .= '<h2>Versies</h2>';
     if ($s['pg_offered'] === '' || $s['vector_offered'] === '') $o .= '<p>Of er updates zijn, is nog niet bekend.</p>';
@@ -114,22 +128,41 @@ function page(array $s, string $key): string {
     }
     $o .= '<p class="dapg-dim">Hetzelfde via CustomBuild: <code>da build postgresql</code>, <code>da build pgvector</code>, <code>da build postgresql_upgrade</code>.</p>';
 
-    $c = $s['conf']; $chk = static function (string $k, string $l) use ($c): string {
+    $o .= '<h2>Serverback-up</h2><p>' . ($c['BACKUP'] === 'yes'
+            ? 'Elke nacht komt er een back-up van alle PostgreSQL-databases in <code>' . h($c['BACKUP_DIR']) . '</code>, los van de accountback-up. Back-ups blijven ' . (int)$c['BACKUP_DAYS'] . ($c['BACKUP_DAYS'] === '1' ? ' dag' : ' dagen') . ' staan.'
+            : 'De dagelijkse serverback-up staat uit. Aanzetten kan hieronder bij Instellingen.') . '</p>'
+        . ($b['last'] !== '' ? '<p>Laatste back-up: ' . h($b['last']) . ', ' . h($b['result']) . ($b['size'] !== '' && $b['result'] !== 'mislukt' ? ' (' . h(size((int)$b['size'] * 1048576)) . ')' : '') . '.'
+            . ($b['result'] !== 'volledig' ? ' Laatste volledige: ' . h($b['ok'] !== '' ? $b['ok'] : 'nog geen') . '.' : '') . '</p>' : '')
+        . ($busy || !$s['running'] ? '' : form(URL, $key, ['do' => 'task', 'task' => 'backup']) . '<button class="q">Nu een back-up maken</button></form>')
+        . '<p class="dapg-dim">De map staat op deze server. Kopieer hem ook naar een andere plek, anders gaat hij verloren als de server uitvalt. Terugzetten: <code>dapg backup-restore &lt;account&gt;</code>.</p>';
+
+    $chk = static function (string $k, string $l) use ($c): string {
         return '<label class="c"><input type="checkbox" name="' . $k . '" value="yes"' . ($c[$k] === 'yes' ? ' checked' : '') . '>' . h($l) . '</label>'; };
     $o .= '<h2>Instellingen</h2>' . form(URL, $key, ['do' => 'settings'])
         . '<div class="dapg-row"><label>Databases per account, als het pakket niets aangeeft<input type="text" name="DEFAULT_LIMIT" value="' . h($c['DEFAULT_LIMIT']) . '" pattern="[0-9]+|unlimited" title="Een aantal, of unlimited" required></label>'
+        . '<label>Schijfruimte per account in MB, als het pakket niets aangeeft<input type="text" name="DEFAULT_SIZE" value="' . h($c['DEFAULT_SIZE']) . '" pattern="[0-9]+|unlimited" title="Een aantal MB, of unlimited" required></label></div>'
+        . '<div class="dapg-row">'
         . '<label>Verbindingen per gebruiker<input type="number" min="1" max="1000" name="CONNECTIONS_PER_USER" value="' . h($c['CONNECTIONS_PER_USER']) . '" required></label>'
         . '<label>Verbindingen per account, alle gebruikers samen<input type="number" min="1" max="1000" name="CONNECTIONS_PER_ACCOUNT" value="' . h($c['CONNECTIONS_PER_ACCOUNT']) . '" required></label></div>'
-        . '<div class="dapg-row">' . $chk('FOLLOW_DA_UPDATES', 'Meenemen in "da build updates"') . $chk('ACCOUNT_BACKUP', 'Databases opnemen in de accountback-up van DirectAdmin') . '</div>'
-        . '<p><button class="q">Opslaan</button></p></form>';
+        . '<div class="dapg-row"><label>Waarschuwen als de schijf zo vol is (%)<input type="number" min="50" max="97" name="DISK_WARN" value="' . h($c['DISK_WARN']) . '" required></label>'
+        . '<label>Geheugen voor PostgreSQL (%, 0 = standaard)<input type="number" min="0" max="40" name="MEMORY_PERCENT" value="' . h($c['MEMORY_PERCENT']) . '" required></label>'
+        . '<label>Serverback-ups bewaren (dagen)<input type="number" min="1" max="90" name="BACKUP_DAYS" value="' . h($c['BACKUP_DAYS']) . '" required></label></div>'
+        . '<div class="dapg-row">' . $chk('BACKUP', 'Dagelijkse serverback-up maken') . $chk('NOTIFY', 'Meldingen ook als bericht van DirectAdmin versturen')
+        . $chk('FOLLOW_DA_UPDATES', 'Meenemen in "da build updates"') . $chk('ACCOUNT_BACKUP', 'Databases opnemen in de accountback-up van DirectAdmin') . '</div>'
+        . '<p><button class="q">Opslaan</button></p></form>'
+        . ($c['NOTIFY'] === 'yes' ? form(URL, $key, ['do' => 'notify']) . '<button class="q">Testbericht sturen</button></form><p class="dapg-dim">Elke beheerder kiest bij de berichten in DirectAdmin zelf of hij ze ook per e-mail krijgt.</p>' : '');
 
     $acc = $s['running'] ? dapg_json(['accounts']) : null;
     $o .= '<h2>Accounts met databases</h2>';
     if ($acc === null) $o .= '<p>Het overzicht kon niet worden gelezen.</p>';
     elseif (!$acc) $o .= '<p>Nog geen enkel account heeft een PostgreSQL-database.</p>';
     else {
-        $o .= '<div class="dapg-scroll"><table><thead><tr><th>Account</th><th class="n">Databases</th><th class="n">Grootte</th></tr></thead><tbody>';
-        foreach ($acc as $a) $o .= '<tr><td>' . h($a['account']) . '</td><td class="n">' . (int)$a['databases'] . '</td><td class="n">' . h(size((int)$a['size'])) . '</td></tr>';
+        $o .= '<div class="dapg-scroll"><table><thead><tr><th>Account</th><th class="n">Databases</th><th class="n">Grootte</th><th class="n">Limiet</th></tr></thead><tbody>';
+        foreach ($acc as $a) {
+            $max = $a['max'] === null ? null : (int)$a['max'] * 1048576;
+            $o .= '<tr><td>' . h($a['account']) . '</td><td class="n">' . (int)$a['databases'] . '</td><td class="n">' . h(size((int)$a['size'])) . '</td><td class="n">'
+                . ($max === null ? '<span class="dapg-dim">geen</span>' : h(size($max)) . ((int)$a['size'] >= $max ? ', <strong>bereikt</strong>' : '')) . '</td></tr>';
+        }
         $o .= '</tbody></table></div>';
     }
     return $busy ? $o : $o . removal($s, $key, $acc);

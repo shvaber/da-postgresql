@@ -33,6 +33,7 @@ done
 install -d -m 0755 /etc/dapg /var/lib/dapg
 install -d -m 0750 -o root -g dapg /var/lib/dapg/accounts /var/log/dapg
 install -d -m 0711 /var/lib/dapg/tmp
+install -d -m 0700 -o root -g root /var/lib/dapg/locks
 install -d -m 0755 /var/spool/dapg
 install -d -m 0750 -o dapg -g dapg /var/spool/dapg/queue /var/spool/dapg/new /var/spool/dapg/locks
 install -d -m 0750 -o root -g dapg /var/spool/dapg/jobs /var/spool/dapg/files
@@ -48,7 +49,7 @@ done
 ln -sfn "$home/bin/dapg" /usr/local/bin/dapg
 install -m 0644 "$home"/systemd/dapg-* /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable -q --now dapg-worker.path dapg-maintenance.timer || exit 1
+systemctl enable -q --now dapg-worker.path dapg-notify.path dapg-maintenance.timer dapg-watch.timer dapg-backup.timer || exit 1
 
 if grep -q '^MAJOR=' /var/lib/dapg/server.state 2>/dev/null; then
 	echo "PostgreSQL is al actief en blijft ongewijzigd."

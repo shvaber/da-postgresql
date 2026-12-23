@@ -1,0 +1,9 @@
+[Unit]
+Description=dapg: elk kwartier schijfruimte en limieten controleren
+
+[Timer]
+OnCalendar=*:07/15
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target

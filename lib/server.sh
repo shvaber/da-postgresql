@@ -373,19 +373,47 @@ checks_json() { # [hoofdversie]
 }
 
 # ------------------------------------------------------------- configuratie ---
-write_pg_conf() { # versie poort
-	layout "$1"
-	cat > "$L_CONF" <<-CONF
+# Geheugen naar de grootte van de server. PostgreSQL gaat zelf uit van een heel
+# kleine machine (128 MB buffers). Op een DirectAdmin-server draaien ook de
+# webserver, PHP en MySQL, dus blijven we ruim onder de gebruikelijke 25%.
+memory_total() { awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo; }
+clamp() { echo $(($1 < $2 ? $2 : ($1 > $3 ? $3 : $1))); }   # waarde min max
+memory_conf() {
+	local pct ram shared work maint
+	pct=$(conf MEMORY_PERCENT); ram=$(memory_total)
+	[ "$pct" -gt 0 ] && [ "${ram:-0}" -gt 0 ] || { echo "# geheugen: standaardwaarden van PostgreSQL (MEMORY_PERCENT=0)"; return 0; }
+	# Afgerond, zodat een nieuwe kernel met iets meer of minder vrij geheugen niets uitmaakt.
+	shared=$(clamp $((ram * pct / 100 / 64 * 64)) 128 8192)
+	work=$(clamp $((shared / $(conf MAX_CONNECTIONS))) 4 32)
+	maint=$(clamp $((shared / 4)) 64 1024)
+	printf 'shared_buffers = %sMB\neffective_cache_size = %sMB\nwork_mem = %sMB\nmaintenance_work_mem = %sMB\nautovacuum_work_mem = 64MB\n' \
+		"$shared" "$((ram / 2 / 256 * 256 > shared ? ram / 2 / 256 * 256 : shared))" "$work" "$maint"
+}
+
+pg_conf_text() { # poort; na layout
+	cat <<-CONF
 	# Beheerd door de DirectAdmin-plugin dapg; wordt bij elke wijziging herschreven.
 	# Eigen instellingen: gebruik ALTER SYSTEM SET ..., die gaan hierboven.
-	$([ "$OS_FAMILY" = rhel ] && echo "port = $2" || echo "# de poort staat in postgresql.conf, daar verwachten de Debian-hulpmiddelen hem")
+	$([ "$OS_FAMILY" = rhel ] && echo "port = $1" || echo "# de poort staat in postgresql.conf, daar verwachten de Debian-hulpmiddelen hem")
 	listen_addresses = 'localhost'
 	password_encryption = 'scram-sha-256'
 	max_connections = $(conf MAX_CONNECTIONS)
 	reserved_connections = 10
 	temp_file_limit = '$(conf TEMP_FILE_LIMIT)'
 	idle_in_transaction_session_timeout = '15min'
+	$(memory_conf)
 	CONF
+}
+running_memory() { # wat PostgreSQL nu voor buffers gebruikt
+	local mb; mb=$(pg_super postgres <<< "SELECT setting::bigint * 8 / 1024 FROM pg_settings WHERE name = 'shared_buffers'" 2>/dev/null)
+	if is_uint "${mb:-x}"; then size_text "$mb"; else printf onbekend; fi
+}
+# Instellingen die gewijzigd zijn, maar pas gelden na dapg apply.
+apply_pending() { [ -f "$L_CONF" ] && [ "$(pg_conf_text "$(state PORT)")" != "$(cat "$L_CONF")" ]; }
+
+write_pg_conf() { # versie poort
+	layout "$1"
+	pg_conf_text "$2" > "$L_CONF" || return 1
 	chown postgres:postgres "$L_CONF"; chmod 0644 "$L_CONF"
 	if [ "$OS_FAMILY" = rhel ] && ! grep -q "^include_if_exists = 'dapg.conf'" "$L_DATA/postgresql.conf"; then
 		printf "\n# Toegevoegd door de DirectAdmin-plugin dapg\ninclude_if_exists = 'dapg.conf'\n" >> "$L_DATA/postgresql.conf"
@@ -827,7 +855,7 @@ server_remove() {
 	# Terug naar "niet geïnstalleerd", met een verwijzing naar de export.
 	printf 'EXPORT=%s\nDATE=%s\nKEPT=%s\n' "$dir" "$(date '+%F %H:%M')" "${REMOVE_KEPT:-}" > "$DAPG_VAR/removed"
 	chmod 0644 "$DAPG_VAR/removed"
-	rm -f -- "${DAPG_STATE:?}" "$DAPG_VAR/versions" "$DAPG_VAR/pending" "$DAPG_VAR/limits.sql"
+	rm -f -- "${DAPG_STATE:?}" "$DAPG_VAR/versions" "$DAPG_VAR/pending" "$DAPG_VAR/limits.sql" "$DAPG_VAR/watch" "$DAPG_VAR/over"
 	find "$DAPG_ACCOUNTS" "$JOBS" "$FILES" "$QUEUE" "$DAPG_SPOOL/new" "$DAPG_VAR/tmp" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 	accounts_sync > /dev/null
 	log "PostgreSQL verwijderd; export in $dir"
@@ -1014,47 +1042,124 @@ pkg_remove() {
 # Opnieuw inlezen na het wijzigen van een instelling.
 server_apply() {
 	need_root; need_installed; server_lock; detect_os
-	write_pg_conf "$(state MAJOR)" "$(state PORT)"
-	systemctl restart "$(state SERVICE)" && wait_ready "$(state MAJOR)" "$(state PORT)" || {
-		show_service_log "$(state SERVICE)"; die "PostgreSQL start niet met deze instellingen"; }
-	say "Instellingen zijn actief."
+	local old svc major port
+	major=$(state MAJOR); port=$(state PORT); svc=$(state SERVICE); layout "$major"
+	old=$(mktemp "$DAPG_VAR/tmp/conf.XXXXXX") && cat "$L_CONF" > "$old" || die "geen tijdelijke ruimte"
+	write_pg_conf "$major" "$port" || die "configuratie schrijven mislukt"
+	if systemctl restart "$svc" && wait_ready "$major" "$port"; then
+		rm -f -- "${old:?}"; say "Instellingen zijn actief."; return 0
+	fi
+	show_service_log "$svc"
+	say "PostgreSQL start niet met deze instellingen; de vorige worden teruggezet."
+	cat "$old" > "$L_CONF"; rm -f -- "${old:?}"
+	systemctl reset-failed "$svc" 2>/dev/null
+	systemctl restart "$svc" && wait_ready "$major" "$port" ||
+		die "PostgreSQL start ook niet met de vorige instellingen; bekijk: journalctl -u $svc"
+	die "de instellingen zijn niet toegepast. PostgreSQL draait weer met de vorige"
 }
 
 # --------------------------------------------------------------- PHP-koppeling
 # CustomBuild bouwt pgsql en pdo_pgsql zelf; wij zetten ze alleen aan.
+#
+# PHP-versies die CustomBuild nu bijhoudt. De map van een versie die daar niet
+# meer in staat, blijft liggen; CustomBuild bouwt er niets meer voor, dus telt die
+# niet mee als "ontbreekt".
+php_versions() {
+	local v list=""
+	for v in $(sed -n 's/^php[1-9]_release=//p' "$CB_DIR/options.conf" 2>/dev/null); do
+		[[ $v =~ ^[0-9]\.[0-9]$ ]] && list+="${v/./} "
+	done
+	[ -n "$list" ] || for v in /usr/local/php[0-9][0-9]; do [ ! -x "$v/bin/php" ] || list+="${v##*/php} "; done
+	printf '%s' "$list"
+}
+php_name() { printf 'PHP %s.%s' "${1:0:1}" "${1:1}"; }
+php_has() { # versie extensie
+	"/usr/local/php$1/bin/php" -m 2>/dev/null | grep -x "$2" > /dev/null
+}
+
 php_missing() {
-	local b m
-	for b in /usr/local/php[0-9][0-9]/bin/php; do
-		[ -x "$b" ] || continue
-		m=$("$b" -m 2>/dev/null)
-		grep -qx pgsql <<< "$m" && grep -qx pdo_pgsql <<< "$m" || { b=${b%/bin/php}; printf '%s ' "${b##*/}"; }
+	local v
+	for v in $(php_versions); do
+		[ -x "/usr/local/php$v/bin/php" ] || continue
+		php_has "$v" pgsql && php_has "$v" pdo_pgsql || printf 'php%s ' "$v"
 	done
 }
+
+# PHP-FPM leest zijn extensies alleen bij het starten. Draait het nog van voor het
+# bouwen, dan heeft de opdrachtregel de extensie wel, maar een website niet.
+php_stale() {
+	local v x pid dir
+	for v in $(php_versions); do
+		pid=$(systemctl show -p MainPID --value "php-fpm$v" 2>/dev/null)
+		is_uint "${pid:-0}" 1 && [ -r "/proc/$pid/maps" ] || continue
+		dir=$("/usr/local/php$v/bin/php" -r 'echo ini_get("extension_dir");' 2>/dev/null)
+		for x in pgsql pdo_pgsql; do
+			[ -n "$dir" ] && [ -f "$dir/$x.so" ] && php_has "$v" "$x" || continue
+			grep -q "/$x\.so" "/proc/$pid/maps" || { printf 'php-fpm%s ' "$v"; break; }
+		done
+	done
+}
+
+# Een echte verbinding met een niet-bestaande gebruiker: weigert PostgreSQL het
+# wachtwoord, dan werkt alles daarvoor. Zonder uitvoer is het in orde.
+php_connect() { # versie
+	local out
+	out=$("/usr/local/php$1/bin/php" -r 'try { new PDO("pgsql:host=127.0.0.1;port=" . $argv[1] . ";dbname=postgres;connect_timeout=5", "dapg_php_check", "x"); echo "verbonden"; }
+		catch (Throwable $e) { echo $e->getMessage(); }' "$(state PORT)" 2>&1 | tr '\n' ' ')
+	case $out in *"password authentication failed"*) return 0;; esac
+	printf '%s' "${out:0:300}"; return 1
+}
+
+# Dagelijks: een nieuwe PHP-versie of een herbouw kan de koppeling laten verdwijnen
+# zonder dat iemand het merkt. Bouwen doen we niet uit onszelf; dat herstart PHP.
+php_watch() {
+	[ "$(conf PHP_EXTENSIONS)" = yes ] && [ -d "$CB_DIR" ] || return 0
+	local missing stale v out was
+	was=$(state PHP_STATUS); missing=$(php_missing); stale=$(php_stale)
+	if [ -n "$missing" ]; then
+		state_set PHP_STATUS ontbreekt
+		alert "pgsql of pdo_pgsql ontbreekt in: ${missing% }. Websites op die PHP-versie kunnen niet bij PostgreSQL. Bouwen kan op de beheerpagina of met: dapg php-extensions"
+	elif [ -n "$stale" ]; then
+		state_set PHP_STATUS herstart
+		alert "${stale% } draait nog zonder de PostgreSQL-extensies en moet opnieuw starten: systemctl restart ${stale% }"
+	else
+		[ "$was" = ok ] || state_set PHP_STATUS ok
+		for v in $(php_versions); do
+			[ -x "/usr/local/php$v/bin/php" ] || continue
+			out=$(php_connect "$v") || alert "$(php_name "$v") kan niet verbinden met PostgreSQL: ${out:-geen antwoord}"
+		done
+	fi
+	chmod 0644 "$DAPG_STATE"
+}
+
 
 # Alleen lezen: per PHP-versie of de extensies laden, op de opdrachtregel en in
 # PHP-FPM, en of PHP PostgreSQL op onze poort bereikt. Een geweigerd wachtwoord
 # voor een niet-bestaande gebruiker betekent: stuurprogramma en verbinding werken.
 php_check() {
-	local b d v m fpm out port rc=0
-	port=$(state PORT)
-	for b in /usr/local/php[0-9][0-9]/bin/php; do
-		[ -x "$b" ] || continue
-		d=${b%/bin/php}; v=${d##*/php}
+	local v x b d m fpm out list rc=0
+	list=$(php_versions)
+	for v in $list; do
+		d=/usr/local/php$v; b=$d/bin/php
+		if [ ! -x "$b" ]; then printf '%s: staat in CustomBuild, maar is nog niet gebouwd\n' "$(php_name "$v")"; continue; fi
+		printf '%s (%s)\n' "$(php_name "$v")" "$d"
 		m=$("$b" -m 2>/dev/null)
-		printf 'PHP %s.%s (%s)\n' "${v:0:1}" "${v:1}" "$d"
 		printf '  pgsql: %s, pdo_pgsql: %s\n' "$(grep -qx pgsql <<< "$m" && echo ja || echo nee)" "$(grep -qx pdo_pgsql <<< "$m" && echo ja || echo nee)"
 		fpm=$(ls "$d"/sbin/php-fpm* 2>/dev/null | head -n 1)
 		if [ -n "$fpm" ]; then
 			m=$("$fpm" -m 2>/dev/null)
 			printf '  in PHP-FPM: pgsql %s, pdo_pgsql %s\n' "$(grep -qx pgsql <<< "$m" && echo ja || echo nee)" "$(grep -qx pdo_pgsql <<< "$m" && echo ja || echo nee)"
 		fi
-		[ -n "$port" ] || continue
-		out=$("$b" -r 'try { new PDO("pgsql:host=127.0.0.1;port=" . $argv[1] . ";dbname=postgres;connect_timeout=5", "dapg_php_check", "x"); echo "verbonden"; }
-			catch (Throwable $e) { echo $e->getMessage(); }' "$port" 2>&1 | tr '\n' ' ')
-		case $out in
-			*"password authentication failed"*) printf '  verbinding met 127.0.0.1:%s: werkt\n' "$port";;
-			*) printf '  verbinding met 127.0.0.1:%s: %s\n' "$port" "${out:0:300}"; rc=1;;
-		esac
+		is_installed || continue
+		if out=$(php_connect "$v"); then printf '  verbinding met 127.0.0.1:%s: werkt\n' "$(state PORT)"
+		else printf '  verbinding met 127.0.0.1:%s: %s\n' "$(state PORT)" "${out:-geen antwoord}"; rc=1; fi
+	done
+	for x in $(php_stale); do
+		printf 'LET OP: %s draait nog zonder de extensies. Opnieuw starten: systemctl restart %s\n' "$x" "$x"; rc=1
+	done
+	for b in /usr/local/php[0-9][0-9]/bin/php; do
+		d=${b%/bin/php}; v=${d##*/php}
+		[ ! -x "$b" ] || in_list "$v" "$list" || printf '%s (%s): staat niet meer in CustomBuild en telt niet mee\n' "$(php_name "$v")" "$d"
 	done
 	printf 'PHP voor webapps (Adminer): %s\n' "$(sed -n 's/^php1_release=//p' "$CB_DIR/options.conf" 2>/dev/null)"
 	return $rc
@@ -1083,6 +1188,9 @@ php_extensions() {
 		cb_run php_pgsql && cb_run php_pdo_pgsql || rc=1
 	missing=$(php_missing)
 	if [ -n "$missing" ]; then rc=1; warn "pgsql of pdo_pgsql ontbreekt nog voor: $missing"; fi
+	# CustomBuild herstart PHP-FPM na het bouwen; zo niet, dan hoort de beheerder het.
+	missing=$(php_stale)
+	[ -z "$missing" ] || warn "nog niet opnieuw gestart: $missing(systemctl restart ${missing% })"
 	state_set PHP_STATUS "$([ $rc -eq 0 ] && echo ok || echo mislukt)"
 	chmod 0644 "$DAPG_STATE"
 	return $rc

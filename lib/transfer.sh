@@ -75,7 +75,7 @@ load_archive() { # database leesopdracht...; uitkomst 3 = bestand onleesbaar
 
 dump_db() { # database pg_dump-opties... (naar stdout)
 	local db=$1; shift
-	(cd / && runuser -u "$DAPG_USER" -- "$(state BIN_DIR)/pg_dump" -h /run/postgresql -p "$(state PORT)" \
+	(cd / && runuser -u "$DAPG_USER" -- "${DUMP_PRE[@]}" "$(state BIN_DIR)/pg_dump" -h /run/postgresql -p "$(state PORT)" \
 		-U "$DAPG_USER" --no-owner --no-acl "$@" -d "$db")
 }
 
@@ -88,8 +88,11 @@ account_dump() { # account map
 	printf 'format\t1\nversion\t%s\n' "$(state MAJOR)" > "$dir/manifest"
 	while IFS= read -r d; do
 		[ -n "$d" ] || continue
-		if dump_db "$d" -Fc > "$dir/$d.dump"; then
+		# shellcheck disable=SC2086
+		if dump_limit "$dir" && dump_db "$d" -Fc ${DUMP_OPTIONS:-} > "$dir/$d.dump"; then
 			printf 'db\t%s\n' "$d" >> "$dir/manifest"
+		elif [ "$(broker postgres -v n="$d" <<< "SELECT count(*) FROM pg_database WHERE datname = :'n'")" = 0 ]; then
+			rm -f -- "${dir:?}/${d:?}.dump"    # intussen door de klant verwijderd
 		else
 			rm -f -- "${dir:?}/${d:?}.dump"; err "back-up van $d mislukt"; rc=1
 		fi
@@ -104,6 +107,17 @@ account_dump() { # account map
 		done <<< "$grants"
 	done <<< "$users"
 	return $rc
+}
+
+# Voor de serverback-up: de dump stopt voordat hij de schijf vult. Met prlimit en
+# niet met ulimit, want op Debian zet runuser (PAM) een ulimit weer terug.
+DUMP_PRE=()
+dump_limit() { # map
+	local free
+	[ -n "${DUMP_RESERVE:-}" ] || return 0
+	read -r _ free < <(disk_usage "$1")
+	[ "${free:-0}" -gt "$DUMP_RESERVE" ] || { err "te weinig schijfruimte: nog ${free:-?} MB vrij"; return 1; }
+	DUMP_PRE=(prlimit --core=0 "--fsize=$(((free - DUMP_RESERVE) * 1048576))")
 }
 
 user_dbs() { # databases waar een gebruiker bij kan
@@ -342,7 +356,7 @@ account_restore() { # account bestand
 	if account_held "$a"; then
 		alert "PostgreSQL van $a is niet teruggezet: het account is nog niet vrijgegeven (dapg account-release $a of account-purge $a)"; return 1
 	fi
-	[ ! -f "$DA_DIR/data/users/$a/user.conf" ] || account_record "$a" "$(kv_get "$DA_DIR/data/users/$a/user.conf" "$PKG_ITEM")"
+	[ ! -f "$DA_DIR/data/users/$a/user.conf" ] || account_record_da "$a"
 	work=$(mktemp -d "$DAPG_VAR/tmp/load.XXXXXX") || return 1
 	install -d -o "$DAPG_IMPORT_USER" -g "$DAPG_IMPORT_USER" -m 0700 "$work/in"
 	chmod 0711 "$work"
@@ -384,15 +398,6 @@ read_archive() {
 	esac
 }
 
-# Meldingen die de beheerder moet zien; staan bovenaan de beheerpagina.
-alert() {
-	log "MELDING: $*"
-	{
-		MSG="$*" awk -F '\t' '$2 != ENVIRON["MSG"]' "$DAPG_VAR/alerts" 2>/dev/null | tail -n 49
-		printf '%s\t%s\n' "$(date '+%F %H:%M')" "$*"
-	} > "$DAPG_VAR/alerts.new" && mv -f "$DAPG_VAR/alerts.new" "$DAPG_VAR/alerts"
-}
-
 # ------------------------------------------------ export en import door klant --
 TRANSFER_DIR=pgsql_backups     # in de homedir van de klant
 
@@ -422,7 +427,7 @@ db_export() { # account database
 # Pas als dat zonder fouten is gelukt, neemt die de plaats van de huidige in.
 db_import() { # account database bestandsnaam leegmaken(yes/no)
 	local a=$1 db=$2 file=$3 fresh=$4 home path out st n soft into=$2
-	need_db "$a" "$db"; need_active "$a"
+	need_db "$a" "$db"; need_active "$a"; need_space "$a"
 	is_transfer_file "$file" || die "ongeldige bestandsnaam; gebruik .sql, .sql.gz of .dump"
 	home=$(customer_home "$a"); path=$home/$TRANSFER_DIR/$file
 	as_customer "$a" test -f "$path" && as_customer "$a" test -r "$path" || die "bestand $TRANSFER_DIR/$file is niet gevonden"

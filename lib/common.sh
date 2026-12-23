@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # dapg - gedeelde functies: paden, instellingen, controles, meldingen.
 
-DAPG_VERSION=2.3.0
+DAPG_VERSION=2.4.0
 DAPG_ID=dapg
 
 # Alle paden zijn te overschrijven, zodat de tests op een kopie kunnen draaien.
@@ -17,7 +17,8 @@ DAPG_LOG_DIR=/var/log/dapg
 DAPG_USER=dapg                 # draait de klantpagina's, mag databases beheren
 DAPG_IMPORT_USER=dapg-import   # leest alleen dumps in, heeft verder geen rechten
 CB_DIR=$DA_DIR/custombuild
-PKG_ITEM=postgresql            # naam van het pakketveld in DirectAdmin
+PKG_ITEM=postgresql            # pakketveld in DirectAdmin: aantal databases
+PKG_SIZE=postgresql_size       # pakketveld in DirectAdmin: schijfruimte in MB
 TEMPLATE_DB=dapg_template
 
 # Versies die deze plugin ondersteunt, met de einddatum van postgresql.org.
@@ -81,6 +82,14 @@ conf() {
 		ACCOUNT_BACKUP)       kv_get "$DAPG_CONF" ACCOUNT_BACKUP yes;;
 		ADMINER)              kv_get "$DAPG_CONF" ADMINER yes;;
 		ADMINER_HOURS)        kv_get "$DAPG_CONF" ADMINER_HOURS 4;;
+		DEFAULT_SIZE)         kv_get "$DAPG_CONF" DEFAULT_SIZE unlimited;;
+		MEMORY_PERCENT)       kv_get "$DAPG_CONF" MEMORY_PERCENT 10;;
+		DISK_WARN)            kv_get "$DAPG_CONF" DISK_WARN 90;;
+		NOTIFY)               kv_get "$DAPG_CONF" NOTIFY yes;;
+		UPDATE_CHECK)         kv_get "$DAPG_CONF" UPDATE_CHECK yes;;
+		BACKUP)               kv_get "$DAPG_CONF" BACKUP no;;
+		BACKUP_DAYS)          kv_get "$DAPG_CONF" BACKUP_DAYS 7;;
+		BACKUP_DIR)           kv_get "$DAPG_CONF" BACKUP_DIR /var/lib/dapg-backup;;
 		*) die "onbekende instelling: $1";;
 	esac
 }
@@ -94,7 +103,12 @@ conf_set() { # sleutel waarde
 		CONNECTIONS_PER_USER|CONNECTIONS_PER_ACCOUNT) is_uint "$2" 1 1000 && ok=1;;
 		MAX_CONNECTIONS)      is_uint "$2" 50 5000 && ok=1;;
 		TEMP_FILE_LIMIT)      [[ $2 =~ ^([1-9][0-9]{0,4}(MB|GB)|-1)$ ]] && ok=1;;
-		FOLLOW_DA_UPDATES|PHP_EXTENSIONS|ACCOUNT_BACKUP|ADMINER) [[ $2 =~ ^(yes|no)$ ]] && ok=1;;
+		DEFAULT_SIZE)         is_size "$2" && ok=1;;
+		MEMORY_PERCENT)       is_uint "$2" 0 40 && ok=1;;
+		DISK_WARN)            is_uint "$2" 50 97 && ok=1;;
+		BACKUP_DAYS)          is_uint "$2" 1 90 && ok=1;;
+		BACKUP_DIR)           [[ $2 =~ ^(/[A-Za-z0-9_][A-Za-z0-9._-]*){2,}$ ]] && ok=1;;
+		FOLLOW_DA_UPDATES|PHP_EXTENSIONS|ACCOUNT_BACKUP|ADMINER|NOTIFY|UPDATE_CHECK|BACKUP) [[ $2 =~ ^(yes|no)$ ]] && ok=1;;
 		ADMINER_HOURS)        is_uint "$2" 1 24 && ok=1;;
 		*) die "onbekende instelling: $1";;
 	esac
@@ -116,6 +130,7 @@ is_active() { is_installed && [ -z "$(state REMOVING)" ]; }
 in_list()  { local x; for x in $2; do [ "$x" = "$1" ] && return 0; done; return 1; }
 is_uint()  { [[ $1 =~ ^[0-9]{1,9}$ ]] && [ "$1" -ge "${2:-0}" ] && [ "$1" -le "${3:-999999999}" ]; }
 is_limit() { [ "$1" = unlimited ] || is_uint "$1" 0 10000; }
+is_size()  { [ "$1" = unlimited ] || is_uint "$1" 0 99999999; }   # in MB
 
 is_account() { [[ $1 =~ ^[a-z][a-z0-9_-]{0,31}$ ]]; }
 
@@ -136,6 +151,11 @@ random_token() { # aantal tekens
 		out+=$(head -c 96 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')
 	done
 	printf '%s' "${out:0:$1}"
+}
+
+size_text() { # MB -> "512 MB" of "1,5 GB"
+	if [ "$1" -lt 1024 ]; then printf '%s MB' "$1"; return; fi
+	awk -v m="$1" 'BEGIN { s = sprintf(m < 10240 ? "%.1f" : "%.0f", m / 1024); sub(/\./, ",", s); printf "%s GB", s }'
 }
 
 json_str() {
@@ -164,8 +184,18 @@ detect_os() {
 	in_list "$OS_ARCH" "x86_64 aarch64" || die "processortype $OS_ARCH wordt niet ondersteund"
 }
 
-# Eén actie op de server tegelijk.
+# Eén actie op de server tegelijk. Een serverback-up houdt dit slot ook vast, want
+# een herstart van PostgreSQL zou de back-up afbreken.
+#
+# De sloten staan in een map die alleen root kan openen (scripts/install.sh). Wie
+# een bestand kan lezen, kan het ook vergrendelen; in /run/lock kon een klant met
+# shelltoegang zo een update of back-up tegenhouden.
+LOCK_DIR=$DAPG_VAR/locks
+SERVER_LOCK=$LOCK_DIR/server
+BACKUP_LOCK=$LOCK_DIR/backup
 server_lock() {
-	exec 8> /run/lock/dapg-server.lock
-	flock -n 8 || die "er loopt al een andere actie op de PostgreSQL-server"
+	exec 8> "$SERVER_LOCK"
+	flock -n 8 && return 0
+	[ ! -e "$BACKUP_LOCK" ] || flock -n "$BACKUP_LOCK" true || die "er loopt nu een serverback-up van PostgreSQL; probeer het daarna opnieuw"
+	die "er loopt al een andere actie op de PostgreSQL-server"
 }

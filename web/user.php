@@ -90,11 +90,26 @@ function adminer_button(array $info, string $key, string $db = ''): string {
         . '<button class="q" title="Tabellen en gegevens bekijken en wijzigen in de browser. De login vervalt na ' . (int)$info['adminer_hours'] . ' uur.">Openen in Adminer</button></form></div>';
 }
 
+/** @return array{0:int,1:?int} gebruikte bytes en de limiet van het pakket (null = geen) */
+function space(array $info): array {
+    return [array_sum(array_column($info['databases'], 'size')), $info['max'] === 'unlimited' ? null : (int)$info['max'] * 1048576];
+}
+function space_message(array $info): string {
+    [$used, $max] = space($info);
+    if ($max === null || $used < $max * 0.9) return '';
+    $tip = ' Ruimte van verwijderde rijen komt pas vrij na <code>VACUUM FULL</code> op die tabel.';
+    return $used >= $max
+        ? message('bad', 'De schijfruimte voor PostgreSQL in dit pakket is op: ' . h(size($used)) . ' van ' . h(size($max)) . '. Uw websites blijven werken, maar een nieuwe database maken of importeren kan niet. Verwijder gegevens of vraag om een groter pakket.' . $tip)
+        : message('warn', 'De schijfruimte voor PostgreSQL in dit pakket is bijna op: ' . h(size($used)) . ' van ' . h(size($max)) . '.' . $tip);
+}
+
 function page_list(string $a, array $info): string {
     $key = form_key('user', $a); $n = count($info['databases']); $lim = $info['limit'];
     $full = $lim !== 'unlimited' && $n >= (int)$lim;
     $s = '<p class="dapg-dim">PostgreSQL ' . h(explode(' ', $info['version'])[0]) . ' met pgvector. Verbinden kan vanaf deze server via <code>127.0.0.1</code>, poort <code>' . (int)$info['port'] . '</code>.</p>';
     if ($lim === '0') return $s . message('warn', 'PostgreSQL zit niet in dit pakket. Neem contact op met de beheerder.');
+    [$used, $max] = space($info);
+    $s .= space_message($info);
 
     $s .= '<h2>Databases (' . $n . ($lim === 'unlimited' ? '' : ' van ' . (int)$lim) . ')</h2>';
     if ($n) {
@@ -105,10 +120,11 @@ function page_list(string $a, array $info): string {
             $s .= '<tr><td><code>' . h($d['name']) . '</code></td><td>' . ($u ?: '<span class="dapg-dim">geen</span>') . '</td><td class="n">' . h(size((int)$d['size']))
                 . '</td><td class="x"><a href="' . URL . '?db=' . h(rawurlencode($d['name'])) . '">Beheren</a></td></tr>';
         }
-        $s .= '</tbody></table></div>' . adminer_button($info, $key);
+        $s .= '</tbody></table></div>' . ($max === null ? '' : '<p class="dapg-dim">In gebruik: ' . h(size($used)) . ' van ' . h(size($max)) . '.</p>') . adminer_button($info, $key);
     } else $s .= '<p>Er is nog geen database. Maak hieronder de eerste aan.</p>';
 
     if ($full) $s .= '<p class="dapg-dim">Het maximum van dit pakket is bereikt.</p>';
+    elseif ($max !== null && $used >= $max) $s .= '';
     else $s .= form(URL, $key, ['do' => 'create'], 'dapg-row')
         . '<label>Nieuwe database<span class="dapg-pre"><span>' . h($a) . '_</span><input type="text" name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_]{0,40}" maxlength="41" autocomplete="off" title="Letters, cijfers en _"></span></label>'
         . '<label class="c"><input type="checkbox" name="withuser" value="yes" checked>Maak ook een gebruiker met dezelfde naam</label>'
@@ -128,7 +144,8 @@ function page_list(string $a, array $info): string {
 function page_db(string $a, array $info, array $d): string {
     $db = $d['name']; $url = URL . '?db=' . rawurlencode($db); $key = form_key('user', $a);
     $s = '<p class="dapg-crumb"><a href="' . URL . '">Alle databases</a><span class="dapg-dim" aria-hidden="true">›</span><code>' . h($db) . '</code><span class="dapg-dim">' . h(size((int)$d['size'])) . '</span></p>'
-        . adminer_button($info, $key, $db);
+        . space_message($info) . adminer_button($info, $key, $db);
+    [$used, $max] = space($info); $over = $max !== null && $used >= $max;
 
     $s .= '<h2>Toegang</h2>';
     if ($d['users']) {
@@ -155,8 +172,9 @@ function page_db(string $a, array $info, array $d): string {
 
     $s .= '<h2>Export en import</h2><p>Bestanden staan in de map <code>pgsql_backups</code> in uw homedir. Via Bestandsbeheer of FTP kunt u ze ophalen of neerzetten.</p>'
         . form($url, $key, ['do' => 'export', 'db' => $db]) . '<button class="q">Export maken</button></form>';
-    $files = dapg_json(['files', $a]);
-    if ($files === null) $s .= '<p class="dapg-dim">De bestandenlijst is nu niet beschikbaar. Ververs de pagina over een moment.</p>';
+    $files = $over ? [] : dapg_json(['files', $a]);
+    if ($over) $s .= '<p class="dapg-dim">Importeren kan niet zolang de schijfruimte van dit pakket op is.</p>';
+    elseif ($files === null) $s .= '<p class="dapg-dim">De bestandenlijst is nu niet beschikbaar. Ververs de pagina over een moment.</p>';
     elseif ($files) {
         $s .= form($url, $key, ['do' => 'import', 'db' => $db], 'dapg-row') . '<label>Bestand<select name="file">';
         foreach ($files as $f) $s .= '<option value="' . h($f['name']) . '">' . h($f['name'] . ' (' . size((int)$f['size']) . ')') . '</option>';

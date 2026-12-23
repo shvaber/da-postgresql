@@ -1,0 +1,10 @@
+[Unit]
+Description=dapg: dagelijkse serverback-up van PostgreSQL
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/directadmin/plugins/dapg/bin/dapg backup --scheduled
+TimeoutStartSec=infinity
+Nice=15
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

@@ -5,7 +5,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 self=$(readlink -f "${BASH_SOURCE[0]}")
 DAPG_HOME=${self%/bin/*}
-for part in common server db transfer jobs adminer; do
+for part in common watch server db transfer jobs adminer backup; do
 	# shellcheck source=/dev/null
 	. "$DAPG_HOME/lib/$part.sh" || exit 1
 done
@@ -26,9 +26,17 @@ usage() {
 	  dapg php-check                 per PHP-versie: extensies geladen en verbinding, verandert niets
 	  dapg adminer [remove]          Adminer (beheer in de browser) installeren of verwijderen
 	  dapg set <instelling> <waarde> andere instelling wijzigen
-	  dapg apply                     instellingen toepassen (herstart PostgreSQL)
+	  dapg apply                     instellingen toepassen (herstart PostgreSQL kort)
+	  dapg notify --test             testbericht naar de beheerders in DirectAdmin
+	  dapg watch                     schijfruimte en limieten nu controleren
 	  dapg remove-server             PostgreSQL met alle databases verwijderen, na een export
 	                                 (eerst zonder opties: laat zien wat er gebeurt)
+
+	Serverback-up van alle accounts (root; aanzetten: dapg set BACKUP yes):
+	  dapg backup                    nu een back-up maken
+	  dapg backup-list [account]     welke back-ups er zijn
+	  dapg backup-restore <account>|--all [back-up]
+	                                 terugzetten, standaard uit de nieuwste; overschrijft niets
 
 	Dezelfde acties via CustomBuild:
 	  da build postgresql | pgvector | postgresql_upgrade
@@ -44,6 +52,8 @@ usage() {
 	  dapg ext-enable <account> <database> <extensie>
 	  dapg sso <account> [database]  tijdelijke login voor Adminer (zoals de knop in DirectAdmin)
 	  dapg account-restore <account> <back-upbestand>   alleen PostgreSQL terugzetten (root)
+	  dapg account-rename <oud> <nieuw>   databases en gebruikers omzetten na het hernoemen van
+	                                 een account in DirectAdmin (root)
 	  dapg account-release <account> oude databases toewijzen aan een nieuw account (root)
 	  dapg account-purge <account>   databases van een verdwenen account verwijderen (root)
 	  dapg vector-enable <database>  pgvector terugzetten (root)
@@ -103,10 +113,19 @@ case $cmd in
 	apply)           server_apply;;
 	remove-server)   case ${1:-} in --confirm) server_remove;; --cancel) remove_cancel;; *) remove_summary; exit 1;; esac;;
 	set)             need_args $# 2; detect_os; conf_set "$1" "$2"; say "$1=$(conf "$1")"
-		case $1 in CONNECTIONS_*) if is_installed; then connections_sync || die "toepassen op bestaande gebruikers mislukt"; fi;; esac;;
+		case $1 in
+			CONNECTIONS_*) if is_installed; then connections_sync || die "toepassen op bestaande gebruikers mislukt"; fi;;
+			MAX_CONNECTIONS|TEMP_FILE_LIMIT|MEMORY_PERCENT) ! is_installed || say "Dit gaat in na: dapg apply (herstart PostgreSQL kort)";;
+		esac;;
+	watch)           watch;;
+	notify)          notify_send "${1:-}";;
+	backup)          case ${1:-} in ""|--scheduled) server_backup "${1:-}";; *) usage >&2; exit 64;; esac;;
+	backup-list)     [ -z "${1:-}" ] || need_account "$1"; backup_list "${1:-}";;
+	backup-restore)  need_args $# 1; [ "$1" = --all ] || need_account "$1"; backup_restore "$1" "${2:-}";;
 	accounts-sync)   accounts_sync;;
 	accounts)        need_installed; accounts_overview;;
 	account-release) need_args $# 1; need_installed; need_account "$1"; account_release "$1";;
+	account-rename)  need_args $# 2; need_installed; need_account "$1"; need_account "$2"; account_rename "$1" "$2" "${3:-}";;
 	account-purge)   need_args $# 1; need_installed; need_account "$1"; account_purge "$1";;
 	account-restore) need_args $# 2; need_installed; need_account "$1"; [ -f "$2" ] || die "bestand $2 niet gevonden"
 		account_restore "$1" "$2" || die "terugzetten is niet volledig gelukt; zie /var/log/dapg/dapg.log"; say "Klaar.";;

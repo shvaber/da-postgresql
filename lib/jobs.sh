@@ -14,7 +14,7 @@ job_submit() { # account soort [database [bestand leegmaken]]
 	case $kind in
 		files)  ;;
 		export) need_db "$a" "$db";;
-		import) need_db "$a" "$db"; need_active "$a"
+		import) need_db "$a" "$db"; need_active "$a"; need_space "$a"
 			is_transfer_file "$file" || die "ongeldige bestandsnaam; gebruik .sql, .sql.gz of .dump"
 			[[ $fresh =~ ^(yes|no)$ ]] || die "ongeldige keuze";;
 		*) die "onbekende taak";;
@@ -35,7 +35,7 @@ job_submit() { # account soort [database [bestand leegmaken]]
 
 worker() {
 	need_root
-	exec 7> /run/lock/dapg-worker.lock
+	exec 7> "$LOCK_DIR/worker"
 	flock -n 7 || return 0
 	local f id text a kind db file fresh moved
 	local -A running=()
@@ -127,7 +127,7 @@ files_json() { # account
 }
 
 # ---------------------------------------------------------------- beheertaken -
-TASKS="install update pgvector upgrade cleanup php adminer apply remove"
+TASKS="install update pgvector upgrade cleanup php adminer apply backup remove"
 
 # Een lopende oneshot-dienst heet in systemd "activating", niet "active".
 task_busy() { systemctl list-units --no-legend --state=activating 'dapg-task@*.service' 2>/dev/null | grep -q .; }
@@ -156,6 +156,7 @@ task_run() { # taak, aangeroepen door systemd
 			php)      php_extensions;;
 			adminer)  adminer_install;;
 			apply)    server_apply;;
+			backup)   server_backup;;
 			remove)   server_remove;;
 		esac
 	) < /dev/null > "$DAPG_LOG_DIR/task.log" 2>&1
@@ -167,10 +168,13 @@ task_run() { # taak, aangeroepen door systemd
 
 # -------------------------------------------------------- dagelijks onderhoud --
 maintain() {
-	need_root; is_active || return 0
+	need_root
+	notify_retry
+	plugin_check
+	is_active || return 0
 	detect_os; layout "$(state MAJOR)"
 	local a
-	(server_lock; upgrade_settle) || alert "een eerdere upgrade is niet afgerond; zie: dapg upgrade"
+	[ -z "$(state UPGRADING)" ] || (server_lock; upgrade_settle) || alert "een eerdere upgrade is niet afgerond; zie: dapg upgrade"
 	layout "$(state MAJOR)"
 	accounts_sync
 	connections_sync || alert "verbindingen per gebruiker konden niet worden bijgewerkt"
@@ -184,6 +188,8 @@ maintain() {
 		fi
 	fi
 	keep_system_libpq
+	php_watch
+	backup_watch
 	sync_vector || alert "pgvector kon niet in elke database worden bijgewerkt, zie $DAPG_LOG_DIR/dapg.log"
 	refresh_index
 	refresh_versions
@@ -239,10 +245,23 @@ status_json() {
 	fi
 	printf '"removing":%s,"removed":%s,' "$([ -n "$(state REMOVING)" ] && echo true || echo false)" "$gone"
 	printf '"adminer":%s,"adminer_url":%s,"adminer_latest":%s,' "$(json_str "$(state ADMINER)")" "$(json_str "$(state ADMINER_URL)")" "$(json_str "$ADMINER_VERSION")"
-	printf '"task":{"name":%s,"state":%s,"started":%s},"supported":[%s],"alerts":[%s],"conf":{' \
+	printf '"task":{"name":%s,"state":%s,"started":%s},"supported":[%s],"alerts":[%s],' \
 		"$(json_str "$(kv_get "$t" NAME)")" "$(json_str "$tstate")" "$(json_str "$(kv_get "$t" STARTED)")" "$sup" "$al"
+	local used="" free="" mem="" pend=false b=$BACKUP_STATE new
+	if is_installed; then
+		read -r used free < <(disk_usage "$(state DATA_DIR)")
+		apply_pending && pend=true
+		[ $run = true ] && mem=$(running_memory)
+	fi
+	new=$(kv_get "$PLUGIN_STATE" LATEST); [ -n "$new" ] && is_newer "$new" "$DAPG_VERSION" || new=""
+	printf '"disk_used":%s,"disk_free":%s,"disk_state":%s,"memory":%s,"apply_pending":%s,"plugin":%s,"plugin_new":%s,' \
+		"${used:-null}" "${free:-null}" "$(json_str "$(kv_get "$WATCH_STATE" DISK ok)")" "$(json_str "$mem")" "$pend" "$(json_str "$DAPG_VERSION")" "$(json_str "$new")"
+	printf '"backup":{"last":%s,"result":%s,"size":%s,"ok":%s},' "$(json_str "$(kv_get "$b" LAST)")" "$(json_str "$(kv_get "$b" RESULT)")" \
+		"$(json_str "$(kv_get "$b" SIZE)")" "$(json_str "$(kv_get "$b" LAST_OK)")"
 	local sep=""
-	for k in PG_MAJOR DEFAULT_LIMIT CONNECTIONS_PER_USER CONNECTIONS_PER_ACCOUNT MAX_CONNECTIONS TEMP_FILE_LIMIT FOLLOW_DA_UPDATES PHP_EXTENSIONS ACCOUNT_BACKUP ADMINER ADMINER_HOURS; do
+	printf '"conf":{'
+	for k in PG_MAJOR DEFAULT_LIMIT CONNECTIONS_PER_USER CONNECTIONS_PER_ACCOUNT MAX_CONNECTIONS TEMP_FILE_LIMIT FOLLOW_DA_UPDATES PHP_EXTENSIONS ACCOUNT_BACKUP ADMINER ADMINER_HOURS \
+		DEFAULT_SIZE MEMORY_PERCENT DISK_WARN NOTIFY UPDATE_CHECK BACKUP BACKUP_DAYS BACKUP_DIR; do
 		printf '%s"%s":%s' "$sep" "$k" "$(json_str "$(conf "$k")")"; sep=,
 	done
 	printf '}}\n'
@@ -256,9 +275,15 @@ status_text() {
 	say "Poort      : $(state PORT) (alleen lokaal)"
 	say "Dienst     : $(state SERVICE)"
 	say "Data       : $(state DATA_DIR)"
+	local used free
+	read -r used free < <(disk_usage "$(state DATA_DIR)")
+	[ -z "$used" ] || say "Schijf     : $used% gebruikt, $(size_text "$free") vrij (melding vanaf $(conf DISK_WARN)%)"
+	say "Geheugen   : $(running_memory) voor buffers$(! apply_pending || echo '; gewijzigde instellingen gelden pas na: dapg apply')"
 	say "PHP        : $(state PHP_STATUS onbekend)"
 	if [ -n "$(state ADMINER)" ]; then say "Adminer    : $(state ADMINER), $(state ADMINER_URL)"
 	else say "Adminer    : niet geïnstalleerd$([ "$(conf ADMINER)" = yes ] || echo ' (ADMINER=no)')"; fi
+	if [ "$(conf BACKUP)" = yes ]; then say "Back-up    : $(kv_get "$BACKUP_STATE" LAST "nog niet gemaakt") $(kv_get "$BACKUP_STATE" RESULT) in $(conf BACKUP_DIR), $(conf BACKUP_DAYS) dag(en) bewaard"
+	else say "Back-up    : dagelijkse serverback-up staat uit (aanzetten: dapg set BACKUP yes)"; fi
 	[ -z "$(state OLD_MAJOR)" ] || say "Oude data  : PostgreSQL $(state OLD_MAJOR), opruimen met: dapg upgrade-cleanup"
 }
 
@@ -267,13 +292,12 @@ status_text() {
 # nooit een actie in DirectAdmin tegenhouden; bin/dapg eindigt hier altijd met 0.
 # shellcheck disable=SC2154
 da_hook() { # naam
-	local u=${username:-} v
+	local u=${username:-}
 	is_active || return 0
 	is_account "$u" || return 0
 	case $1 in
 		user_create_post|user_modify_post)
-			v=$(kv_get "$DA_DIR/data/users/$u/user.conf" "$PKG_ITEM" "${postgresql:-}")
-			account_record "$u" "$v"
+			account_record_da "$u" "${postgresql:-}" "${postgresql_size:-}"
 			[ "$1" != user_create_post ] || account_claim "$u";;
 		user_suspend_post)  account_suspend "$u" || alert "blokkeren van PostgreSQL voor $u mislukt";;
 		user_activate_post) account_unsuspend "$u" || alert "deblokkeren van PostgreSQL voor $u mislukt";;
@@ -290,19 +314,27 @@ da_hook() { # naam
 PKG_FILE=$DA_DIR/data/admin/custom_package_items.conf
 
 package_item_add() {
-	if [ -f "$PKG_FILE" ] && grep -q "^$PKG_ITEM=" "$PKG_FILE"; then
-		say "Het pakketveld '$PKG_ITEM' bestaat al en blijft ongewijzigd."; return 0
+	package_field PACKAGE_ITEM "$PKG_ITEM" "string=PostgreSQL databases&desc=Aantal, of unlimited&default=$(conf DEFAULT_LIMIT)" &&
+		package_field PACKAGE_SIZE "$PKG_SIZE" "string=PostgreSQL schijfruimte (MB)&desc=Alle databases samen, of unlimited&default=$(conf DEFAULT_SIZE)"
+}
+package_field() { # onze-aantekening naam omschrijving
+	if [ -f "$PKG_FILE" ] && grep -q "^$2=" "$PKG_FILE"; then
+		say "Het pakketveld '$2' bestaat al en blijft ongewijzigd."; return 0
 	fi
 	if [ ! -e "$PKG_FILE" ]; then
 		install -m 0600 /dev/null "$PKG_FILE" && chown --reference="$DA_DIR/data/admin" "$PKG_FILE" || return 1
 	fi
 	[ -z "$(tail -c 1 "$PKG_FILE")" ] || echo >> "$PKG_FILE"
-	printf '%s=type=text&string=PostgreSQL databases&desc=Aantal, of unlimited&default=%s\n' "$PKG_ITEM" "$(conf DEFAULT_LIMIT)" >> "$PKG_FILE"
-	kv_set "$DAPG_VAR/installer.state" PACKAGE_ITEM ours
+	printf '%s=type=text&%s\n' "$2" "$3" >> "$PKG_FILE"
+	kv_set "$DAPG_VAR/installer.state" "$1" ours
 }
 
 package_item_remove() {
-	[ "$(kv_get "$DAPG_VAR/installer.state" PACKAGE_ITEM)" = ours ] && [ -f "$PKG_FILE" ] || return 0
-	sed -i "/^$PKG_ITEM=/d" "$PKG_FILE"
-	kv_set "$DAPG_VAR/installer.state" PACKAGE_ITEM removed
+	local k n
+	for k in PACKAGE_ITEM PACKAGE_SIZE; do
+		n=$PKG_ITEM; [ $k = PACKAGE_ITEM ] || n=$PKG_SIZE
+		[ "$(kv_get "$DAPG_VAR/installer.state" $k)" = ours ] && [ -f "$PKG_FILE" ] || continue
+		sed -i "/^$n=/d" "$PKG_FILE"
+		kv_set "$DAPG_VAR/installer.state" $k removed
+	done
 }

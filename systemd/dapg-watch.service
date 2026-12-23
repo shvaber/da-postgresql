@@ -1,0 +1,7 @@
+[Unit]
+Description=dapg: schijfruimte en limieten controleren
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/directadmin/plugins/dapg/bin/dapg watch
+Nice=10

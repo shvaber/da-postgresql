@@ -1,8 +1,8 @@
 #!/bin/bash
-# Start een schone testserver: tests/start.sh <systeem>, zie tests/Dockerfile
+# Start een schone testserver: tests/start.sh <systeem> [containernaam], zie tests/Dockerfile
 set -eu
 cd "$(dirname "$0")/.."
-name=dapg-$1
+name=${2:-dapg-$1}
 case $1 in
 	alma8)    from=almalinux/8-init; os=rhel;;   alma9)    from=almalinux/9-init; os=rhel;;
 	alma10)   from=almalinux/10-init; os=rhel;;  debian12) from=debian:12; os=debian;;

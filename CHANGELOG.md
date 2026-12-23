@@ -1,5 +1,25 @@
 # Wijzigingen
 
+## 2.4.0
+
+Nieuw
+
+- **Meldingen als bericht van DirectAdmin**, met e-mail voor beheerders die dat zo hebben ingesteld. Meldingen die bij elkaar horen komen in één bericht. Testen: knop **Testbericht sturen** of `dapg notify --test`; uitzetten: `NOTIFY`.
+- **Waarschuwing bij een vollopende schijf**: elk kwartier, vanaf 90% (`DISK_WARN`), met de grootste accounts erbij.
+- **Dagelijkse controle van de PHP-koppeling**: ontbrekende extensies na een nieuwe PHP-versie of herbouw, PHP-FPM dat nog zonder de extensies draait, en een echte verbinding.
+- **Schijfruimte per pakket**: pakketveld "PostgreSQL schijfruimte (MB)". Aan de limiet kan een klant niets meer aanmaken of importeren; websites blijven werken. Zonder waarde in het pakket geldt `DEFAULT_SIZE`, standaard geen limiet.
+- **Dagelijkse serverback-up** met bewaartermijn, los van de accountback-up. Standaard uit; aanzetten met `BACKUP`. Nieuw: `dapg backup`, `dapg backup-list` en `dapg backup-restore`.
+- **Geheugen afgestemd op de server** (`MEMORY_PERCENT`, standaard 10%). Draait PostgreSQL al, dan gebeurt dat pas na **Toepassen en herstarten** op de beheerpagina of `dapg apply`.
+- **Melding bij een nieuwe versie van de plugin**, op de beheerpagina en in de Plugin Manager, die hem ook kan bijwerken.
+- **`dapg account-rename`**: databases en gebruikers omzetten nadat een account in DirectAdmin is hernoemd. Wachtwoorden blijven gelijk.
+
+Verbeterd
+
+- `dapg apply` zet de vorige instellingen terug als PostgreSQL met de nieuwe niet start.
+- Een oude PHP-map die niet meer in CustomBuild staat, telt niet meer mee. Eerder meldde de plugin daardoor "bouwen mislukt" terwijl alles in orde was.
+- Een klant met shelltoegang kon beheeracties zoals een update tegenhouden door de vergrendelbestanden in `/run/lock` vast te houden. Ze staan nu in een map die alleen root kan openen.
+- De lijst met meldingen, waar namen van klanten in staan, is alleen nog leesbaar voor root.
+
 ## 2.3.0
 
 - Adminer 6.3.3 om databases in de browser te beheren, zoals phpMyAdmin bij MySQL. Klanten openen het met de knop **Openen in Adminer** op hun pagina PostgreSQL en zijn dan meteen ingelogd.

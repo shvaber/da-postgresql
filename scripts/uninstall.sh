@@ -10,12 +10,13 @@ home=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd) || exit 1
 [ "$home" = /usr/local/directadmin/plugins/dapg ] || {
 	echo "Deze kopie in $home was niet geïnstalleerd; op de server is niets veranderd."; exit 0; }
 
-if systemctl list-units --no-legend --state=activating 'dapg-task@*.service' | grep -q .; then
+if systemctl list-units --no-legend --state=activating 'dapg-task@*.service' dapg-backup.service | grep -q .; then
 	echo "FOUT: er loopt nog een taak; wacht tot die klaar is"; exit 1
 fi
-systemctl disable -q --now dapg-worker.path dapg-maintenance.timer 2>/dev/null
-rm -f /etc/systemd/system/dapg-worker.path /etc/systemd/system/dapg-worker.service \
-	/etc/systemd/system/dapg-task@.service /etc/systemd/system/dapg-maintenance.service /etc/systemd/system/dapg-maintenance.timer
+systemctl disable -q --now dapg-worker.path dapg-notify.path dapg-maintenance.timer dapg-watch.timer dapg-backup.timer 2>/dev/null
+systemctl stop -q dapg-notify.service dapg-watch.service 2>/dev/null
+for f in worker.path worker.service notify.path notify.service maintenance.timer maintenance.service \
+	watch.timer watch.service backup.timer backup.service task@.service; do rm -f "/etc/systemd/system/dapg-$f"; done
 systemctl daemon-reload
 "$home/bin/dapg" adminer remove
 "$home/bin/dapg" cb-hooks remove

@@ -67,6 +67,14 @@ before)
 	r=$(waittask); t "PostgreSQL $v is actief" "klaar|$v" "$r|$(st MAJOR)"; [ "$r" = klaar ] || tail -40 /var/log/dapg/task.log
 	;;
 upgrade)
+	echo "--- instelling waarmee PostgreSQL niet start"
+	c=$(find /etc/postgresql /var/lib/pgsql -name dapg.conf 2>/dev/null | head -1); cp "$c" /root/dapg.conf.oud
+	mkdir -p "/etc/systemd/system/$(svc "$v").service.d"; printf '[Service]\nExecStartPre=/bin/sh -c "! grep -q max_connections.*77 %s"\n' "$c" > "/etc/systemd/system/$(svc "$v").service.d/test.conf"; systemctl daemon-reload
+	dapg set MAX_CONNECTIONS 77 >/dev/null; dapg apply > /root/f2.log 2>&1; t "toepassen mislukt" 1 $?
+	has "met uitleg" "PostgreSQL draait weer met de vorige" "$(cat /root/f2.log)"
+	t "en PostgreSQL draait met de oude instellingen" "200|" "$(sq -d postgres -c 'show max_connections')|$(diff "$c" /root/dapg.conf.oud)"
+	unblock "$v"; dapg set MAX_CONNECTIONS 200 >/dev/null
+
 	echo "--- upgrade die misgaat"
 	n=$((v + 1)); port=$(st PORT)
 	dapg db-create admin admin_proef; sq -d admin_proef -c 'create table p as select 42 as x'
