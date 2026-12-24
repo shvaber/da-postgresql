@@ -1,0 +1,10 @@
+[Unit]
+Description=dapg: dagelijkse serverback-up van PostgreSQL (doet niets als BACKUP=no)
+
+[Timer]
+OnCalendar=*-*-* 02:15
+RandomizedDelaySec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

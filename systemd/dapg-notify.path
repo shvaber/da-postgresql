@@ -1,0 +1,8 @@
+[Unit]
+Description=dapg: wacht op meldingen voor de beheerder
+
+[Path]
+PathExists=/var/lib/dapg/notify
+
+[Install]
+WantedBy=multi-user.target

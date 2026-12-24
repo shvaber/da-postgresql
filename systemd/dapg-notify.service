@@ -1,0 +1,9 @@
+[Unit]
+Description=dapg: meldingen als bericht van DirectAdmin versturen
+
+[Service]
+Type=oneshot
+# Even wachten, zodat meldingen die bij elkaar horen in één bericht komen.
+ExecStartPre=/bin/sleep 60
+ExecStart=/usr/local/directadmin/plugins/dapg/bin/dapg notify
+TimeoutStartSec=5min
